@@ -25,7 +25,9 @@ data class LxScript(
     val statusText: String
         get() = when {
             lastError.isNotBlank() -> "初始化失败：$lastError"
-            initialized && sources.isNotEmpty() -> "已初始化 · " + sources.joinToString("、") { it.name }
+            initialized && sources.isNotEmpty() -> "已初始化 · " + sources.joinToString("、") { source ->
+                if (source.qualitys.isEmpty()) source.name else source.name + "（" + source.qualitys.joinToString("/") + "）"
+            }
             else -> "未初始化"
         }
 }

@@ -114,7 +114,7 @@ internal fun DownloadManagerPage(viewModel: MainViewModel) {
         if (records.isEmpty() && running.isEmpty() && paused.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "在网易云歌单里长按爱心，或在播放页左下角菜单里选「下载」，即可保存到本地。",
+                    "在网易云歌单里长按爱心，在洛雪歌曲右侧点下载按钮，或在播放页菜单里选「下载」，即可保存到本地。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -151,7 +151,7 @@ internal fun DownloadManagerPage(viewModel: MainViewModel) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "${NeteaseClient.qualityBadge(record.level)} · ${formatDownloadSize(record.bytes)} · " +
+                    "${downloadQualityBadge(record.level)} · ${formatDownloadSize(record.bytes)} · " +
                         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(record.at)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -231,7 +231,7 @@ private fun DownloadProgressRow(
                 Text(
                     buildString {
                         if (state.paused) append("已暂停 · ")
-                        append(NeteaseClient.qualityBadge(state.level))
+                        append(downloadQualityBadge(state.level))
                         append(" · ")
                         if (state.totalBytes > 0L) {
                             append("${(state.progress * 100).toInt()}% · ")
@@ -287,7 +287,7 @@ private fun DownloadRecordRow(record: DownloadRecord, onClick: () -> Unit) {
             Text(
                 listOf(
                     record.artist,
-                    NeteaseClient.qualityBadge(record.level),
+                    downloadQualityBadge(record.level),
                     formatDownloadSize(record.bytes),
                 ).filter(String::isNotBlank).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,

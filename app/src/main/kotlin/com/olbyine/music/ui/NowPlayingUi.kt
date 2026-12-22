@@ -54,6 +54,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -220,6 +221,7 @@ internal fun PlayerPage(
     onSearchLyrics: (LyricsSearchSource) -> Unit,
     onImportLyrics: () -> Unit,
     onMatchMetadata: () -> Unit,
+    onWriteFileTags: (Track) -> Unit = {},
     onPlayQueueIndex: (Int) -> Unit,
     onOpenLibrary: () -> Unit,
     onRevealInLibrary: () -> Unit = {},
@@ -292,10 +294,13 @@ internal fun PlayerPage(
                     GlassMenuItem("观看 MV", { close(); watchMv(track) }, icon = Icons.Rounded.OndemandVideo)
                 }
                 val downloadTrack = LocalDownloadTrack.current
-                if (downloadTrack != null && track.id.startsWith("ncm:")) {
+                if (downloadTrack != null && (track.id.startsWith("ncm:") || track.id.startsWith("kw:"))) {
                     GlassMenuItem("下载", { close(); downloadTrack(track) }, icon = Icons.Rounded.FileDownload)
                 }
                 GlassMenuItem("匹配封面与信息", { close(); onMatchMetadata() }, icon = Icons.Rounded.Image)
+                if (!track.isOnline) {
+                    GlassMenuItem("写入文件标签", { close(); onWriteFileTags(track) }, icon = Icons.Rounded.Edit)
+                }
                 if (!track.isOnline) {
                     GlassMenuItem("从音乐库移除", { close(); onRemoveFromLibrary() }, icon = Icons.Rounded.DeleteOutline)
                 }

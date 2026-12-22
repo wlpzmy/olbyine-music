@@ -814,6 +814,48 @@ class MusicLibraryRepository(private val context: Context) {
             }
         }
 
+    /** 标签写入音频文件后，从文件重新读取并刷新数据库中的曲库信息、内嵌封面与歌词。 */
+    suspend fun refreshAfterFileTagWrite(id: String, snapshot: AudioFileTagSnapshot) = withContext(Dispatchers.IO) {
+        val row = queryAll().firstOrNull { it.id == id } ?: return@withContext
+        mutex.withLock {
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                val values = ContentValues().apply {
+                    put(COL_TITLE, snapshot.title.ifBlank { row.title })
+                    put(COL_ARTIST, snapshot.artist.ifBlank { row.artist })
+                    put(COL_ALBUM, snapshot.album.ifBlank { row.album })
+                    put(COL_ALBUM_ARTIST, snapshot.albumArtist.takeIf(String::isNotBlank))
+                    put(COL_TRACK_NUMBER, snapshot.trackNumber)
+                    put(COL_YEAR, snapshot.year)
+                    put(COL_TAGS_SCANNED, 1)
+                }
+                val oldCover = row.coverPath
+                val newCoverPath = snapshot.coverData?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                    shrinkCover(bytes)?.let { safe -> storeUserCover(safe) } ?: storeUserCover(bytes)
+                }
+                if (newCoverPath != null) values.put(COL_COVER, newCoverPath)
+                db.update(TABLE_TRACKS, values, "$COL_ID = ?", arrayOf(id))
+                if (newCoverPath != null && oldCover != null && oldCover != newCoverPath) deleteUnusedCover(oldCover)
+                if (snapshot.lyrics.isNotBlank()) {
+                    writeLyricsLocked(
+                        id,
+                        StoredLyrics(
+                            lyrics = snapshot.lyrics,
+                            source = "embedded",
+                            format = detectLyricsFormat(snapshot.lyrics),
+                            confidence = 1.0,
+                        ),
+                    )
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            refreshLocked()
+        }
+    }
+
     suspend fun storeLyrics(id: String, lyrics: StoredLyrics) = withContext(Dispatchers.IO) {
         mutex.withLock {
             writeLyricsLocked(id, lyrics)

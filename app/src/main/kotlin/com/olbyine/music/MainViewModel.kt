@@ -1,6 +1,7 @@
 package com.olbyine.music
 
 import android.app.Application
+import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,9 +11,20 @@ import com.olbyine.music.data.MotionArtwork
 import com.olbyine.music.data.MotionArtworkRepository
 import com.olbyine.music.data.UiStyle
 import com.olbyine.music.data.ArtistInfo
+import com.olbyine.music.data.AudioFileTagSnapshot
+import com.olbyine.music.data.AudioFileTagValues
+import com.olbyine.music.data.AudioFileTagWriteOptions
+import com.olbyine.music.data.AudioFileTagWriter
+import com.olbyine.music.data.FileTagWriteLog
+import com.olbyine.music.data.FileTagWriteMessages
+import com.olbyine.music.data.FileTagWritePendingStore
+import com.olbyine.music.data.FileTagWritePreparer
+import com.olbyine.music.data.LocalAudioFile
+import com.olbyine.music.data.LocalFileTagStorage
 import com.olbyine.music.data.ArtworkPaletteRepository
 import com.olbyine.music.data.MetadataCandidate
 import com.olbyine.music.data.MetadataSource
+import com.olbyine.music.data.PendingFileTagWrite
 import com.olbyine.music.data.OnlineMetadataRepository
 import com.olbyine.music.data.RemotePlaylist
 import com.olbyine.music.data.RemoteSong
@@ -192,6 +204,54 @@ data class MetadataMatchUiState(
     val message: String? = null,
 )
 
+data class FileTagFieldRow(
+    val label: String,
+    val oldValue: String,
+    val newValue: String,
+)
+
+enum class FileTagAuthorizationKind {
+    MEDIA_READ_PERMISSION,
+    MEDIASTORE_WRITE,
+    SAF_TREE,
+}
+
+data class FileTagAuthorizationRequest(
+    val id: Long,
+    val kind: FileTagAuthorizationKind,
+    val permission: String? = null,
+    val intentSender: IntentSender? = null,
+    val initialTreeUri: Uri? = null,
+)
+
+data class FileTagWriteUiState(
+    val visible: Boolean = false,
+    val loading: Boolean = false,
+    val writing: Boolean = false,
+    val waitingAuthorization: Boolean = false,
+    val authorizationRequest: FileTagAuthorizationRequest? = null,
+    val trackId: String? = null,
+    val trackTitle: String = "",
+    val filePath: String = "",
+    val format: String = "",
+    val supported: Boolean = true,
+    val error: String? = null,
+    val oldSnapshot: AudioFileTagSnapshot? = null,
+    val values: AudioFileTagValues? = null,
+    val fields: List<FileTagFieldRow> = emptyList(),
+    val hasNewCover: Boolean = false,
+    val hasNewLyrics: Boolean = false,
+    val overwriteTags: Boolean = true,
+    val overwriteCover: Boolean = true,
+    val overwriteLyrics: Boolean = true,
+    val resultSuccess: Boolean? = null,
+    val resultMessage: String? = null,
+    val resultSnapshot: AudioFileTagSnapshot? = null,
+    val resultOriginalIntact: Boolean? = null,
+    val resultStage: String? = null,
+    val stageLog: String = "",
+)
+
 data class MainUiState(
     val tracks: List<Track> = emptyList(),
     val streamedTracks: List<Track> = emptyList(),
@@ -290,6 +350,12 @@ data class KuwoUiState(
     val results: List<com.olbyine.music.data.KuwoSong> = emptyList(),
     val playlists: List<com.olbyine.music.data.KuwoPlaylist> = emptyList(),
     val searchingPlaylists: Boolean = false,
+    /** 洛雪搜索：所选平台 kw/wy/tx/kg 与类型 song/artist/album/playlist */
+    val searchPlatform: String = com.olbyine.music.data.LxPlatformSearch.KW,
+    val searchType: String = com.olbyine.music.data.LxPlatformSearch.TYPE_SONG,
+    val searchArtists: List<com.olbyine.music.data.LxSearchArtist> = emptyList(),
+    val searchAlbums: List<com.olbyine.music.data.LxSearchAlbum> = emptyList(),
+    val searchPlaylists: List<com.olbyine.music.data.LxSearchPlaylist> = emptyList(),
     val recommend: List<com.olbyine.music.data.KuwoPlaylist> = emptyList(),
     val recommendSort: String = "hot",
     val loadingRecommend: Boolean = false,
@@ -1202,6 +1268,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDownloadAskDuplicates(value: Boolean) = settingsRepository.setDownloadAskDuplicates(value)
 
+    fun setDownloadFileNameModules(value: List<String>) = settingsRepository.setDownloadFileNameModules(value)
+
+    fun setDownloadFileNameSeparator(value: String) = settingsRepository.setDownloadFileNameSeparator(value)
+
+    fun resetDownloadFileNameFormat() = settingsRepository.resetDownloadFileNameFormat()
+
     fun backupJson(): String = app.backup.exportJson()
 
     fun summaryOf(json: String): com.olbyine.music.data.BackupSummary? = app.backup.summarize(json)
@@ -1384,6 +1456,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val downloadJobs = java.util.concurrent.ConcurrentHashMap<Long, kotlinx.coroutines.Job>()
     private val downloadSongs = java.util.concurrent.ConcurrentHashMap<Long, com.olbyine.music.data.NeteaseSong>()
+    private val lxDownloadTasks = java.util.concurrent.ConcurrentHashMap<Long, com.olbyine.music.data.LxDownloadTask>()
 
     fun pauseDownload(songId: Long) {
         downloadJobs.remove(songId)?.cancel()
@@ -1400,14 +1473,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeDownload(songId: Long) {
         val state = _neteaseDownloads.value[songId] ?: return
         if (state.done || state.failed || !state.paused) return
-        val song = downloadSongs[songId] ?: return
-        startNeteaseDownload(song, state.level)
+        val song = downloadSongs[songId]
+        if (song != null) {
+            startNeteaseDownload(song, state.level)
+        } else {
+            val lxTask = lxDownloadTasks[songId] ?: return
+            startLxDownload(lxTask, state.level)
+        }
         message.value = "继续下载「${state.title}」"
     }
 
     fun cancelDownload(songId: Long) {
         val job = downloadJobs.remove(songId)
         downloadSongs.remove(songId)
+        lxDownloadTasks.remove(songId)
         val state = _neteaseDownloads.value[songId]
         _neteaseDownloads.update { it - songId }
         app.downloadNotifier.cancel(songId)
@@ -1446,7 +1525,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             // 暂停着的是还没下完的，接着下就行，不算重复
             val paused = _neteaseDownloads.value.filterValues { it.paused }.keys
-            val existing = app.neteaseDownloader.alreadyDownloaded(wanted.filter { it.id !in paused }, app.downloadRecords.all())
+            val existing = app.neteaseDownloader.alreadyDownloaded(
+                wanted.filter { it.id !in paused },
+                app.downloadRecords.all(),
+                com.olbyine.music.data.DownloadFileNameConfig(
+                    settings.downloadFileNameModules,
+                    settings.downloadFileNameSeparator,
+                ),
+            )
             val (duplicates, fresh) = wanted.partition { it.id in existing }
             fresh.filterNot { isDownloading(it.id) }.forEach { startNeteaseDownload(it, level) }
             if (duplicates.isEmpty()) return@launch
@@ -1477,6 +1563,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val settings = settingsRepository.settings.value
         val saveLyrics = settings.neteaseDownloadLyrics
         val saveCover = settings.neteaseDownloadCover
+        val fileNameConfig = com.olbyine.music.data.DownloadFileNameConfig(
+            settings.downloadFileNameModules,
+            settings.downloadFileNameSeparator,
+        )
         val existing = _neteaseDownloads.value[song.id]
         val resumeBytes = if (existing?.paused == true) existing.bytes else 0L
         _neteaseDownloads.update {
@@ -1493,7 +1583,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val info = netease.downloadInfo(song.id, level)
                 val lyrics = if (saveLyrics) runCatching { netease.lyrics(song.id) }.getOrNull() else null
                 var lastReport = 0L
-                val result = app.neteaseDownloader.download(song, info, lyrics, saveLyrics, saveCover) { written, total ->
+                val result = app.neteaseDownloader.download(
+                    song, info, lyrics, saveLyrics, saveCover,
+                    fileNameConfig = fileNameConfig,
+                ) { written, total ->
                     val now = System.currentTimeMillis()
                     if (now - lastReport < 350L && (total <= 0L || written < total)) return@download
                     lastReport = now
@@ -1550,6 +1643,153 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         downloadJobs[song.id] = job
+    }
+
+    fun setLxDownloadQuality(value: String) = settingsRepository.setLxDownloadQuality(value)
+
+    /** 洛雪 / 酷我歌曲列表里点下载：未匹配的曲目没有音源 ID，不能下载 */
+    fun downloadLxSong(song: com.olbyine.music.data.KuwoSong, level: String = settingsRepository.settings.value.lxDownloadQuality) {
+        val task = com.olbyine.music.data.LxDownloads.taskOf(song)
+        if (task == null) {
+            message.value = "「${song.title}」还没有匹配到音源，暂时不能下载"
+            return
+        }
+        startLxDownload(task, level)
+    }
+
+    /** 播放页菜单里的下载：支持 kw: 曲目和从洛雪歌单导入的网易云曲目 */
+    fun downloadLxTrack(track: Track, level: String = settingsRepository.settings.value.lxDownloadQuality) {
+        val task = com.olbyine.music.data.LxDownloads.taskOfTrack(app, track)
+        if (task == null) {
+            message.value = "这首洛雪曲目缺少音源信息，暂时不能下载"
+            return
+        }
+        startLxDownload(task, level)
+    }
+
+    private fun isLxDownloading(key: Long): Boolean =
+        _neteaseDownloads.value[key]?.let { !it.done && !it.failed && !it.paused } == true
+
+    private fun startLxDownload(task: com.olbyine.music.data.LxDownloadTask, level: String) {
+        val key = task.key
+        if (isLxDownloading(key)) return
+        val settings = settingsRepository.settings.value
+        if (settings.downloadSkipDuplicates && app.downloadRecords.all().any { it.songId == key && it.audioUri.isNotBlank() }) {
+            message.value = "「${task.title}」已经下载过，已跳过"
+            return
+        }
+        lxDownloadTasks[key] = task
+        val saveLyrics = settings.neteaseDownloadLyrics
+        val saveCover = settings.neteaseDownloadCover
+        val fileNameConfig = com.olbyine.music.data.DownloadFileNameConfig(
+            settings.downloadFileNameModules,
+            settings.downloadFileNameSeparator,
+        )
+        val existing = _neteaseDownloads.value[key]
+        val resumeBytes = if (existing?.paused == true) existing.bytes else 0L
+        _neteaseDownloads.update {
+            it + (key to NeteaseDownloadState(
+                songId = key,
+                title = task.title,
+                level = level,
+                bytes = resumeBytes,
+            ))
+        }
+        app.downloadNotifier.progress(key, task.title, resumeBytes, 0L)
+        if (resumeBytes <= 0L) message.value = "正在比对「${task.title}」各接口的实际音质…"
+        val job = viewModelScope.launch {
+            try {
+                val source = withContext(Dispatchers.IO) {
+                    com.olbyine.music.data.LxDownloads.resolveBest(app, task, level)
+                }
+                if (source.candidates > 1) {
+                    _neteaseDownloads.update { map ->
+                        val current = map[key] ?: return@update map
+                        map + (key to current.copy(level = source.level))
+                    }
+                }
+                var lastReport = 0L
+                val result = app.neteaseDownloader.downloadStream(
+                    com.olbyine.music.data.StreamDownloadRequest(
+                        key = key,
+                        title = task.title,
+                        artist = task.artist,
+                        album = task.album,
+                        albumArtist = task.albumArtist.ifBlank { task.artist.substringBefore("、").substringBefore("/").trim() },
+                        durationMs = task.durationMs,
+                        coverUrl = source.coverUrl.orEmpty(),
+                        url = source.url,
+                        level = source.level,
+                        sizeBytes = source.sizeBytes,
+                        type = source.type,
+                        sourcePlatform = source.origin.ifBlank { if (task.source == "wy") "网易云音乐" else "酷我音乐" },
+                        year = task.year,
+                        trackNumber = task.trackNumber,
+                    ),
+                    lyrics = if (saveLyrics) source.lyrics else null,
+                    saveLyrics = saveLyrics,
+                    saveCover = saveCover,
+                    fileNameConfig = fileNameConfig,
+                ) { written, total ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastReport < 350L && (total <= 0L || written < total)) return@downloadStream
+                    lastReport = now
+                    val fraction = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
+                    _neteaseDownloads.update { map ->
+                        val current = map[key] ?: return@update map
+                        map + (key to current.copy(progress = fraction, bytes = written, totalBytes = total, paused = false))
+                    }
+                    app.downloadNotifier.progress(key, task.title, written, total)
+                }
+                app.downloadRecords.add(
+                    com.olbyine.music.data.DownloadRecord(
+                        songId = key,
+                        title = task.title,
+                        artist = task.artist,
+                        album = task.album,
+                        fileName = result.fileName,
+                        folder = result.folder,
+                        bytes = result.bytes,
+                        level = result.level,
+                        audioUri = result.audioUri,
+                        lyricsUri = result.lyricsUri,
+                        coverUri = result.coverUri,
+                        at = System.currentTimeMillis(),
+                        tagged = result.tagged,
+                        coverEmbedded = result.coverEmbedded,
+                    ),
+                )
+                _downloadRecords.value = app.downloadRecords.all()
+                _neteaseDownloads.update { map ->
+                    val current = map[key] ?: NeteaseDownloadState(key, task.title, result.level)
+                    map + (key to current.copy(progress = 1f, done = true, fileName = result.fileName, bytes = result.bytes))
+                }
+                val summary = buildString {
+                    append(com.olbyine.music.data.KuwoClient.qualityShortLabel(result.level))
+                    if (source.sizeBytes > 0L) append(" · ${humanBytes(source.sizeBytes)}")
+                    if (source.candidates > 1) append(" · 比对 ${source.candidates} 个直链")
+                    if (source.origin.isNotBlank()) append(" · ${source.origin}")
+                    if (result.tagged) append(" · 已写入标签")
+                    if (result.coverEmbedded) append("和封面")
+                    if (result.coverUri != null) append(" · 封面已单独保存")
+                    if (result.lyricsSaved) append(" · 含歌词")
+                }
+                app.downloadNotifier.done(key, task.title, summary)
+                message.value = "已下载「${task.title}」· $summary · ${result.folder}"
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                _neteaseDownloads.update { map ->
+                    val current = map[key] ?: NeteaseDownloadState(key, task.title, level)
+                    map + (key to current.copy(failed = true))
+                }
+                val reason = error.message ?: "下载失败"
+                app.downloadNotifier.failed(key, task.title, reason)
+                message.value = reason
+            } finally {
+                downloadJobs.remove(key)
+            }
+        }
+        downloadJobs[key] = job
     }
 
     fun searchKuwo(query: String) {
@@ -1609,6 +1849,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeKuwoCollection() {
         _kuwo.value = _kuwo.value.copy(collection = null, collectionId = "")
+    }
+
+    /** 洛雪音源搜索：按平台（酷我 / 网易云 / QQ / 酷狗）和类型（歌曲 / 歌手 / 专辑 / 歌单）检索。 */
+    fun searchLx(platform: String, type: String, query: String) {
+        val word = query.trim()
+        _kuwo.update {
+            it.copy(
+                query = word,
+                searchPlatform = platform,
+                searchType = type,
+                searching = word.isNotBlank(),
+                message = null,
+                results = emptyList(),
+                searchArtists = emptyList(),
+                searchAlbums = emptyList(),
+                searchPlaylists = emptyList(),
+            )
+        }
+        kuwoJob?.cancel()
+        if (word.isBlank()) return
+        kuwoJob = viewModelScope.launch {
+            try {
+                val search = com.olbyine.music.data.LxPlatformSearch
+                when (type) {
+                    search.TYPE_ARTIST -> {
+                        val list = search.searchArtists(app, platform, word)
+                        _kuwo.update { it.copy(searching = false, searchArtists = list, message = if (list.isEmpty()) "没有找到相关歌手" else null) }
+                    }
+                    search.TYPE_ALBUM -> {
+                        val list = search.searchAlbums(app, platform, word)
+                        _kuwo.update { it.copy(searching = false, searchAlbums = list, message = if (list.isEmpty()) "没有找到相关专辑" else null) }
+                    }
+                    search.TYPE_PLAYLIST -> {
+                        val list = search.searchPlaylists(app, platform, word)
+                        _kuwo.update { it.copy(searching = false, searchPlaylists = list, message = if (list.isEmpty()) "没有找到相关歌单" else null) }
+                    }
+                    else -> {
+                        val list = search.searchSongs(app, platform, word)
+                        _kuwo.update { it.copy(searching = false, results = list, message = if (list.isEmpty()) "没有找到相关歌曲" else null) }
+                    }
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                _kuwo.update { it.copy(searching = false, message = error.message ?: "搜索失败") }
+            }
+        }
+    }
+
+    /** 打开洛雪搜索结果里的歌手 / 专辑 / 歌单，拉取该平台的曲目列表。 */
+    fun openLxSearchCollection(platform: String, type: String, id: String, name: String, artist: String = "", cover: String? = null) {
+        val search = com.olbyine.music.data.LxPlatformSearch
+        _kuwo.update { it.copy(loadingCollection = true, message = null) }
+        kuwoJob?.cancel()
+        kuwoJob = viewModelScope.launch {
+            try {
+                val songs = search.collectionSongs(app, platform, type, id, name, artist)
+                _kuwo.update {
+                    it.copy(
+                        loadingCollection = false,
+                        collection = com.olbyine.music.data.KuwoCollection(
+                            title = name,
+                            coverUrl = cover,
+                            songs = songs,
+                            description = search.platformLabel(platform) + " · " + search.typeLabel(type),
+                        ),
+                        collectionId = "lxsearch:$platform:$type:$id",
+                    )
+                }
+                if (songs.isEmpty()) _kuwo.update { it.copy(message = "没有读取到相关曲目") }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                _kuwo.update { it.copy(loadingCollection = false, message = error.message ?: "读取曲目失败") }
+            }
+        }
     }
 
     fun searchKuwoPlaylists(query: String) {
@@ -2384,6 +2698,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val metadataRepository = app.onlineMetadata
     private val _metadataMatch = MutableStateFlow(MetadataMatchUiState())
     val metadataMatch: StateFlow<MetadataMatchUiState> = _metadataMatch
+    private val _fileTagWrite = MutableStateFlow(FileTagWriteUiState())
+    val fileTagWrite: StateFlow<FileTagWriteUiState> = _fileTagWrite
+    private var fileTagJob: Job? = null
+    private var fileTagTarget: LocalAudioFile? = null
+    private var fileTagSourceFile: java.io.File? = null
+    private var fileTagTrackUri: String? = null
+    private var fileTagWorkDir: java.io.File? = null
+    private var fileTagRetainWorkDir = false
+    private var fileTagAuthToken = 0L
+    private val fileTagRootDir by lazy { java.io.File(app.filesDir, "tag-write") }
+    private val fileTagStore by lazy { FileTagWritePendingStore(fileTagRootDir) }
+    private val fileTagLog by lazy { FileTagWriteLog(fileTagStore.logFile) }
+    private val fileTagStageTrace = ArrayDeque<String>()
+    private val fileTagStageLock = Any()
+    private var fileTagPending: PendingFileTagWrite? = null
+    private var fileTagAwaitingAuthKind: FileTagAuthorizationKind? = null
+    private var fileTagLastLaunchedAuthId = 0L
+    private var fileTagLaunchingRequest: FileTagAuthorizationRequest? = null
+
+    init {
+        restorePendingFileTagWriteOnStart()
+    }
     val metadataRevision: StateFlow<Int> = metadataRepository.revision
     private var metadataJob: Job? = null
 
@@ -2453,6 +2789,1368 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _metadataMatch.value = MetadataMatchUiState()
             message.value = if (errors.isEmpty()) "已从${candidate.source.label}更新" else "部分内容更新失败：${errors.joinToString("、")}"
         }
+    }
+
+    fun openFileTagWrite(track: Track?) {
+        openFileTagWriteInternal(track)
+    }
+
+    fun writeMetadataCandidateToFile(candidate: MetadataCandidate) {
+        val state = _metadataMatch.value
+        val track = uiState.value.tracks.firstOrNull { it.id == state.trackId }
+            ?: metadataTarget?.takeIf { it.id == state.trackId }
+            ?: return
+        openFileTagWriteInternal(
+            track = track,
+            titleOverride = candidate.title,
+            artistOverride = candidate.artist,
+            albumOverride = candidate.album,
+            albumArtistOverride = candidate.artist,
+            yearOverride = candidate.releaseDate?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() },
+            coverLoader = { metadataRepository.downloadCover(candidate) },
+        )
+    }
+
+    fun writeLyricsCandidateToFile(candidate: LyricsCandidate) {
+        val state = onlineLyrics.value
+        val track = lyricsTrack(state.trackId) ?: return
+        openFileTagWriteInternal(
+            track = track,
+            lyricsOverrideProvider = {
+                val resolved = if (candidate.source == "amll-ttml" && candidate.lyrics.isBlank() && candidate.wordLyrics.isBlank()) {
+                    onlineLyricsRepository.downloadAmllCandidate(candidate)
+                } else candidate
+                candidateToLrc(resolved)
+            },
+        )
+    }
+
+    private fun candidateToLrc(candidate: LyricsCandidate): String {
+        val raw = candidate.lyrics.trim()
+        if (Regex("\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?]").containsMatchIn(raw)) return raw
+        val doc = LyricsParser.parseBundle(candidate.lyrics, candidate.wordLyrics, candidate.translationLyrics, candidate.romanLyrics)
+        if (doc.isSynchronized && doc.lines.isNotEmpty()) {
+            return doc.lines.joinToString("\n") { line ->
+                val time = "[%02d:%02d.%02d]".format(line.startMs / 60000, (line.startMs % 60000) / 1000, (line.startMs % 1000) / 10)
+                buildString {
+                    append(time).append(line.text.trim())
+                    line.translation?.takeIf(String::isNotBlank)?.let { append("\n").append(time).append(it.trim()) }
+                }
+            }
+        }
+        return raw.ifBlank { candidate.wordLyrics.trim() }.ifBlank { doc.lines.joinToString("\n") { it.text.trim() } }
+    }
+
+    private fun trackLyricsForWrite(track: Track): String {
+        val raw = track.lyrics?.trim().orEmpty()
+        if (raw.isNotBlank() && Regex("\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?]").containsMatchIn(raw)) return raw
+        val doc = LyricsParser.parseBundle(track.lyrics, track.wordLyrics, track.translationLyrics, track.romanLyrics)
+        if (doc.isSynchronized && doc.lines.isNotEmpty()) {
+            return doc.lines.joinToString("\n") { line ->
+                val time = "[%02d:%02d.%02d]".format(line.startMs / 60000, (line.startMs % 60000) / 1000, (line.startMs % 1000) / 10)
+                buildString {
+                    append(time).append(line.text.trim())
+                    line.translation?.takeIf(String::isNotBlank)?.let { append("\n").append(time).append(it.trim()) }
+                }
+            }
+        }
+        return raw.ifBlank { doc.lines.joinToString("\n") { it.text.trim() } }
+    }
+
+private fun buildFileTagFieldRows(
+        old: AudioFileTagSnapshot,
+        values: AudioFileTagValues,
+    ): List<FileTagFieldRow> {
+        val fields = ArrayList<FileTagFieldRow>()
+        fun add(label: String, oldValue: String, newValue: String) {
+            if (newValue.isNotBlank()) fields += FileTagFieldRow(label, oldValue.ifBlank { "（空）" }, newValue)
+        }
+        add("歌名", old.title, values.title)
+        add("歌手", old.artist, values.artist)
+        add("专辑", old.album, values.album)
+        add("专辑艺人", old.albumArtist, values.albumArtist)
+        if (values.trackNumber > 0) {
+            add("曲目号", old.trackNumber.takeIf { it > 0 }?.toString().orEmpty(), values.trackNumber.toString())
+        }
+        if (values.year > 0) {
+            add("年份", old.year.takeIf { it > 0 }?.toString().orEmpty(), values.year.toString())
+        }
+        values.cover?.takeIf { it.isNotEmpty() }?.let { cover ->
+            fields += FileTagFieldRow(
+                "封面",
+                if (old.coverBytes > 0) "已有（${old.coverBytes / 1024} KB）" else "无",
+                "嵌入新封面（${cover.size / 1024} KB）",
+            )
+        }
+        values.lyrics.takeIf { it.isNotBlank() }?.let { lyrics ->
+            fields += FileTagFieldRow(
+                "歌词",
+                if (old.lyrics.isNotBlank()) "已有（${old.lyrics.length} 字，${if (old.timedLyrics) "带时间轴" else "无时间轴"}）" else "无",
+                "写入（${lyrics.length} 字，${if (Regex("\\[\\d{1,2}:\\d{2}").containsMatchIn(lyrics)) "带时间轴 LRC" else "纯文本"}）",
+            )
+        }
+        return fields
+    }
+
+    private fun resetFileTagStageTrace() {
+        synchronized(fileTagStageLock) { fileTagStageTrace.clear() }
+    }
+
+    private fun recentFileTagStageTrace(maxLines: Int = 12): String =
+        synchronized(fileTagStageLock) { fileTagStageTrace.takeLast(maxLines).joinToString("\n") }
+
+    private fun logFileTagStage(stage: String, detail: String = ""): String {
+        val line = fileTagLog.append(stage, detail)
+        synchronized(fileTagStageLock) {
+            fileTagStageTrace.addLast(line)
+            while (fileTagStageTrace.size > 60) fileTagStageTrace.removeFirst()
+        }
+        val trace = recentFileTagStageTrace(20)
+        _fileTagWrite.update { it.copy(stageLog = trace) }
+        return line
+    }
+
+    private fun clearPendingMemoryOnly() {
+        fileTagPending = null
+        fileTagAwaitingAuthKind = null
+        fileTagTarget = null
+        fileTagTrackUri = null
+        fileTagSourceFile = null
+    }
+
+    private fun cleanupFileTagSession(deleteFiles: Boolean = true) {
+        fileTagAuthToken++
+        val pending = fileTagPending
+        val currentWorkDir = fileTagWorkDir
+        val keepBackup = fileTagRetainWorkDir
+        fileTagPending = null
+        fileTagAwaitingAuthKind = null
+        fileTagTarget = null
+        fileTagTrackUri = null
+        fileTagSourceFile = null
+        runCatching { fileTagStore.clear() }
+        val dirs = listOfNotNull(currentWorkDir, pending?.workDirPath?.takeIf { it.isNotBlank() }?.let { File(it) })
+            .distinctBy { it.absolutePath }
+        dirs.forEach { dir ->
+            val keepThisDir = !deleteFiles || (keepBackup && currentWorkDir?.absolutePath == dir.absolutePath)
+            if (!keepThisDir) LocalFileTagStorage.cleanupWorkDir(dir)
+        }
+        fileTagWorkDir = null
+        fileTagRetainWorkDir = false
+        logFileTagStage(
+            FileTagWriteMessages.STAGE_CLEANUP,
+            if (!deleteFiles || keepBackup) "保留备份目录：${currentWorkDir?.absolutePath ?: "无"}" else "已清理 App 私有临时文件与待写状态",
+        )
+    }
+
+    private fun restorePendingFileTagWriteOnStart() {
+        val pending = runCatching { fileTagStore.load() }.getOrNull() ?: return
+        val workDir = File(pending.workDirPath)
+        val temp = File(pending.tempFilePath)
+        val backup = File(pending.backupFilePath)
+        if (!workDir.exists() && !temp.exists() && !backup.exists()) {
+            runCatching { fileTagStore.clear() }
+            return
+        }
+        fileTagPending = pending
+        fileTagWorkDir = workDir
+        fileTagTrackUri = pending.trackUri
+        fileTagAwaitingAuthKind = pending.authKind?.let { raw ->
+            runCatching { FileTagAuthorizationKind.valueOf(raw) }.getOrNull()
+        }
+        logFileTagStage(
+            FileTagWriteMessages.STAGE_RESTORE_STATE,
+            "检测到进程重启后遗留的待写任务 id=${pending.id}；临时文件=${temp.exists()}（${temp.length()}B），备份=${backup.exists()}（${backup.length()}B），授权状态=${pending.authKind ?: "未申请"}",
+        )
+        val values = pending.values
+        val fields = buildFileTagFieldRows(pending.old, values)
+        _fileTagWrite.value = FileTagWriteUiState(
+            visible = true,
+            loading = false,
+            writing = false,
+            waitingAuthorization = false,
+            authorizationRequest = null,
+            trackId = pending.trackId,
+            trackTitle = pending.trackTitle,
+            filePath = pending.displayPath,
+            format = pending.format,
+            supported = true,
+            error = "已恢复上次未完成的写入任务（临时文件与备份已保留）；如系统授权弹窗已返回会自动继续，否则点“确认写入”继续授权。",
+            oldSnapshot = pending.old,
+            values = values,
+            fields = fields,
+            hasNewCover = values.cover != null && pending.options.writeCover,
+            hasNewLyrics = values.lyrics.isNotBlank() && pending.options.writeLyrics,
+            overwriteTags = pending.options.overwriteTags,
+            overwriteCover = pending.options.overwriteCover,
+            overwriteLyrics = pending.options.overwriteLyrics,
+            stageLog = recentFileTagStageTrace(20),
+        )
+    }
+
+    private fun openFileTagWriteInternal(
+        track: Track?,
+        titleOverride: String? = null,
+        artistOverride: String? = null,
+        albumOverride: String? = null,
+        albumArtistOverride: String? = null,
+        trackNumberOverride: Int? = null,
+        yearOverride: Int? = null,
+        coverLoader: (suspend () -> ByteArray)? = null,
+        lyricsOverrideProvider: (suspend () -> String)? = null,
+    ) {
+        track ?: return
+        fileTagJob?.cancel()
+        val hadPending = fileTagPending != null || runCatching { fileTagStore.stateFile.exists() }.getOrDefault(false)
+        cleanupFileTagSession(deleteFiles = true)
+        resetFileTagStageTrace()
+        _fileTagWrite.value = FileTagWriteUiState(
+            visible = true,
+            loading = true,
+            trackId = track.id,
+            trackTitle = track.title,
+            filePath = track.uri,
+        )
+        if (hadPending) {
+            logFileTagStage(FileTagWriteMessages.STAGE_CONFIRM, "打开新的写入任务，已丢弃未完成的旧待写任务")
+        }
+        fileTagTrackUri = track.uri
+        fileTagJob = viewModelScope.launch {
+            try {
+                val workDir = withContext(Dispatchers.IO) {
+                    LocalFileTagStorage.createWorkDir(app).also { dir ->
+                        fileTagWorkDir = dir
+                    }
+                }
+                val local = withContext(Dispatchers.IO) { LocalFileTagStorage.resolve(app, track.uri) }
+                val sourceFile = withContext(Dispatchers.IO) {
+                    LocalFileTagStorage.readableSource(app, local, workDir)
+                }
+                if (sourceFile == null) {
+                    logFileTagStage(
+                        FileTagWriteMessages.STAGE_READ_SOURCE,
+                        "读取原文件失败：${local.reason ?: "无法得到可读源文件"}",
+                    )
+                    _fileTagWrite.value = _fileTagWrite.value.copy(
+                        loading = false,
+                        filePath = local.displayPath,
+                        error = local.reason ?: "读取本地文件失败，原文件未改动",
+                        stageLog = recentFileTagStageTrace(20),
+                    )
+                    return@launch
+                }
+                fileTagSourceFile = sourceFile
+                val extension = local.displayName.substringAfterLast('.', "")
+                    .ifBlank { sourceFile.extension }
+                val format = withContext(Dispatchers.IO) { AudioFileTagWriter.detectFormat(sourceFile, extension) }
+                val supported = AudioFileTagWriter.isSupported(format)
+                if (!supported) {
+                    val reason = when (format) {
+                        "ogg" -> "OGG/Opus 暂不支持写入标签（不会修改原文件）"
+                        "aiff" -> "AIFF 暂不支持写入标签（不会修改原文件）"
+                        else -> "格式 ${format.ifBlank { "未知" }} 暂不支持写入标签（不会修改原文件）"
+                    }
+                    logFileTagStage(FileTagWriteMessages.STAGE_READ_SOURCE, "格式不支持：$reason")
+                    _fileTagWrite.value = _fileTagWrite.value.copy(
+                        loading = false,
+                        filePath = local.displayPath,
+                        format = format,
+                        supported = false,
+                        error = reason,
+                        stageLog = recentFileTagStageTrace(20),
+                    )
+                    return@launch
+                }
+                val old = withContext(Dispatchers.IO) { AudioFileTagWriter.read(sourceFile) }
+                if (old == null) {
+                    logFileTagStage(FileTagWriteMessages.STAGE_READ_SOURCE, "无法解析原文件标签")
+                    _fileTagWrite.value = _fileTagWrite.value.copy(
+                        loading = false,
+                        filePath = local.displayPath,
+                        format = format,
+                        error = "读取当前文件标签失败，原文件未改动",
+                        stageLog = recentFileTagStageTrace(20),
+                    )
+                    return@launch
+                }
+                val newCover = runCatching {
+                    coverLoader?.invoke() ?: track.coverPath?.let { path -> File(path).takeIf { it.isFile }?.readBytes() }
+                }.getOrNull()?.takeIf { it.isNotEmpty() }
+                val newLyrics = runCatching {
+                    lyricsOverrideProvider?.invoke() ?: trackLyricsForWrite(track)
+                }.getOrDefault("").trim()
+                val values = AudioFileTagValues(
+                    title = (titleOverride ?: track.title).takeUnless { it == "未知歌曲" }.orEmpty().trim(),
+                    artist = (artistOverride ?: track.artist).takeUnless { it == "未知艺术家" }.orEmpty().trim(),
+                    album = (albumOverride ?: track.album).takeUnless { it == "未知专辑" }.orEmpty().trim(),
+                    albumArtist = (albumArtistOverride ?: track.albumArtist ?: track.artist).takeUnless { it == "未知艺术家" }.orEmpty().trim(),
+                    trackNumber = trackNumberOverride ?: track.trackNumber,
+                    year = yearOverride ?: track.year,
+                    cover = newCover,
+                    lyrics = newLyrics,
+                )
+                val fields = buildFileTagFieldRows(old, values)
+                fileTagTarget = local
+                logFileTagStage(
+                    FileTagWriteMessages.STAGE_READ_SOURCE,
+                    "已读取原文件标签：格式=$format，路径=${local.displayPath}，可直写=${local.directWritable}，字段数=${fields.size}",
+                )
+                _fileTagWrite.value = _fileTagWrite.value.copy(
+                    loading = false,
+                    filePath = local.displayPath,
+                    format = format,
+                    supported = true,
+                    oldSnapshot = old,
+                    values = values,
+                    fields = fields,
+                    hasNewCover = newCover != null,
+                    hasNewLyrics = newLyrics.isNotBlank(),
+                    error = when {
+                        local.reason != null -> local.reason
+                        fields.isEmpty() -> "没有可写入的新信息，请先匹配标签或歌词"
+                        else -> null
+                    },
+                    stageLog = recentFileTagStageTrace(20),
+                )
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                logFileTagStage(FileTagWriteMessages.STAGE_READ_SOURCE, "异常：${error.message ?: "未知错误"}")
+                _fileTagWrite.value = _fileTagWrite.value.copy(
+                    loading = false,
+                    error = "读取本地文件失败：${error.message ?: "未知错误"}；原文件未改动",
+                    stageLog = recentFileTagStageTrace(20),
+                )
+            }
+        }
+    }
+
+    fun setFileTagWriteOverwrite(tags: Boolean? = null, cover: Boolean? = null, lyrics: Boolean? = null) {
+        _fileTagWrite.value = _fileTagWrite.value.copy(
+            overwriteTags = tags ?: _fileTagWrite.value.overwriteTags,
+            overwriteCover = cover ?: _fileTagWrite.value.overwriteCover,
+            overwriteLyrics = lyrics ?: _fileTagWrite.value.overwriteLyrics,
+        )
+    }
+
+    private data class AuthorizedWriteOutcome(
+        val success: Boolean,
+        val stage: String,
+        val message: String,
+        val snapshot: AudioFileTagSnapshot? = null,
+        val originalMayBeModified: Boolean = true,
+    )
+
+    private data class AuthorizedRestoreOutcome(
+        val intact: Boolean,
+        val wasAlreadyIntact: Boolean,
+        val message: String,
+        val actualDigest: String,
+    )
+
+    private fun currentFileTagOptions(state: FileTagWriteUiState) = AudioFileTagWriteOptions(
+        writeText = true,
+        writeCover = state.hasNewCover && state.values?.cover != null,
+        writeLyrics = state.hasNewLyrics && state.values?.lyrics?.isNotBlank() == true,
+        overwriteTags = state.overwriteTags,
+        overwriteCover = state.overwriteCover,
+        overwriteLyrics = state.overwriteLyrics,
+    )
+
+    fun onFileTagAuthorizationLaunchStarted(requestId: Long): Boolean {
+        val request = _fileTagWrite.value.authorizationRequest ?: return false
+        if (request.id != requestId || requestId == fileTagLastLaunchedAuthId) return false
+        fileTagLastLaunchedAuthId = requestId
+        fileTagLaunchingRequest = request
+        return true
+    }
+
+    private fun emitFileTagAuthorizationRequest(
+        kind: FileTagAuthorizationKind,
+        permission: String? = null,
+        intentSender: IntentSender? = null,
+        initialTreeUri: Uri? = null,
+    ) {
+        val request = FileTagAuthorizationRequest(
+            id = ++fileTagAuthToken,
+            kind = kind,
+            permission = permission,
+            intentSender = intentSender,
+            initialTreeUri = initialTreeUri,
+        )
+        _fileTagWrite.value = _fileTagWrite.value.copy(
+            writing = true,
+            waitingAuthorization = true,
+            authorizationRequest = request,
+            stageLog = recentFileTagStageTrace(20),
+        )
+    }
+
+    private suspend fun persistPending(pending: PendingFileTagWrite): Boolean =
+        withContext(Dispatchers.IO) { fileTagStore.save(pending) }
+
+    private suspend fun currentPendingTask(): PendingFileTagWrite? {
+        val memory = fileTagPending
+        if (memory != null) return memory
+        val loaded = withContext(Dispatchers.IO) { runCatching { fileTagStore.load() }.getOrNull() } ?: return null
+        fileTagPending = loaded
+        if (fileTagWorkDir == null && loaded.workDirPath.isNotBlank()) fileTagWorkDir = File(loaded.workDirPath)
+        if (fileTagTrackUri.isNullOrBlank()) fileTagTrackUri = loaded.trackUri
+        return loaded
+    }
+
+    fun confirmFileTagWrite() {
+        val state = _fileTagWrite.value
+        val values = state.values ?: return
+        if (state.loading || state.writing || state.resultSuccess != null) return
+        if (state.fields.isEmpty()) return
+        _fileTagWrite.value = state.copy(
+            writing = true,
+            waitingAuthorization = false,
+            authorizationRequest = null,
+            resultSuccess = null,
+            resultMessage = null,
+            resultSnapshot = null,
+            resultOriginalIntact = null,
+            resultStage = null,
+            error = null,
+            stageLog = recentFileTagStageTrace(20),
+        )
+        fileTagJob?.cancel()
+        logFileTagStage(
+            FileTagWriteMessages.STAGE_CONFIRM,
+            "用户点确认写入：${state.trackTitle}；格式=${state.format}；覆盖标签=${state.overwriteTags}/封面=${state.overwriteCover}/歌词=${state.overwriteLyrics}；新封面=${state.hasNewCover}；新歌词=${state.hasNewLyrics}",
+        )
+        fileTagJob = viewModelScope.launch {
+            try {
+                val existing = fileTagPending ?: withContext(Dispatchers.IO) { runCatching { fileTagStore.load() }.getOrNull() }
+                if (existing != null && (state.trackId.isNullOrBlank() || existing.trackId == state.trackId)) {
+                    fileTagPending = existing
+                    if (fileTagWorkDir == null && existing.workDirPath.isNotBlank()) fileTagWorkDir = File(existing.workDirPath)
+                    fileTagTrackUri = existing.trackUri
+                    logFileTagStage(
+                        FileTagWriteMessages.STAGE_RESTORE_STATE,
+                        "确认时发现已落盘的待写任务 id=${existing.id}，直接恢复续写，不重新匹配",
+                    )
+                    resumePendingFileTagWrite(existing)
+                } else {
+                    val target = fileTagTarget ?: run {
+                        finishFileTagFailure(
+                            FileTagWriteMessages.STAGE_CONFIRM,
+                            "找不到本地文件定位信息，请关闭弹层后重新打开；原文件未改动",
+                            originalIntact = true,
+                        )
+                        return@launch
+                    }
+                    beginFileTagWrite(target)
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                finishFileTagFailure(
+                    FileTagWriteMessages.STAGE_CONFIRM,
+                    "写入流程异常：${error.message ?: "未知错误"}；原文件未改动",
+                    originalIntact = true,
+                )
+            }
+        }
+    }
+
+    private suspend fun beginFileTagWrite(target: LocalAudioFile) {
+        val state = _fileTagWrite.value
+        val values = state.values ?: run {
+            finishFileTagFailure(FileTagWriteMessages.STAGE_CONFIRM, "确认信息已失效，请关闭后重试；原文件未改动", originalIntact = true)
+            return
+        }
+        val old = state.oldSnapshot ?: run {
+            finishFileTagFailure(FileTagWriteMessages.STAGE_CONFIRM, "未读取到原文件标签信息，请关闭后重试；原文件未改动", originalIntact = true)
+            return
+        }
+        val options = currentFileTagOptions(state)
+
+        // 1) App 自己创建/确实可直写的文件：保留同目录临时文件 + 原子替换快路径。
+        val directFile = target.file
+        if (target.directWritable && directFile != null) {
+            logFileTagStage(
+                FileTagWriteMessages.STAGE_DIRECT_WRITE,
+                "目标文件可直接写入，走同目录临时文件原子替换快路径：${directFile.absolutePath}",
+            )
+            val directResult = withContext(Dispatchers.IO) { AudioFileTagWriter.write(directFile, values, options) }
+            if (directResult.success) {
+                val snapshot = directResult.readback ?: withContext(Dispatchers.IO) { AudioFileTagWriter.read(directFile) }
+                if (snapshot != null) {
+                    val mismatch = FileTagWritePreparer.verifySnapshot(snapshot, values, options, old)
+                    val decodable = withContext(Dispatchers.IO) { LocalFileTagStorage.isDecodable(app, directFile) }
+                    if (mismatch == null && decodable) {
+                        logFileTagStage(
+                            FileTagWriteMessages.STAGE_DIRECT_VERIFY,
+                            "直写后读回核对通过：封面=${snapshot.coverBytes}B，歌词=${snapshot.lyrics.length}字，带时间轴=${snapshot.timedLyrics}，解码=OK",
+                        )
+                        completeFileTagSuccess(
+                            snapshot,
+                            directFile,
+                            null,
+                            "已写入原文件（同目录临时文件原子替换），读回核对字段、封面、歌词和解码校验通过",
+                        )
+                        return
+                    }
+                    logFileTagStage(
+                        FileTagWriteMessages.STAGE_DIRECT_VERIFY,
+                        "直写后核对失败：${mismatch ?: "文件无法解码"}",
+                    )
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_DIRECT_VERIFY,
+                        "直写完成但读回核对未通过：${mismatch ?: "文件无法解码"}；请检查原文件",
+                        originalIntact = false,
+                        snapshot = snapshot,
+                    )
+                    return
+                }
+                logFileTagStage(FileTagWriteMessages.STAGE_DIRECT_VERIFY, "直写后无法读回标签")
+                finishFileTagFailure(FileTagWriteMessages.STAGE_DIRECT_VERIFY, "直写完成但无法读回文件标签核对；请检查原文件", originalIntact = false)
+                return
+            }
+            logFileTagStage(FileTagWriteMessages.STAGE_DIRECT_WRITE, "直写失败：${directResult.message}；原文件未改动，检查是否有授权路径")
+            // 直写被拒（可能是分区存储/只读属性）时进入系统授权路径；完全没有授权途径才直接报错。
+            val canAuthorize = LocalFileTagStorage.isMediaStoreItem(target.mediaUri) ||
+                target.safDocumentId != null ||
+                target.originalUri?.scheme == "content" ||
+                target.file != null
+            if (!canAuthorize) {
+                finishFileTagFailure(
+                    FileTagWriteMessages.STAGE_DIRECT_WRITE,
+                    "直写失败：${directResult.message}；原文件未改动",
+                    originalIntact = true,
+                )
+                return
+            }
+        }
+
+        // 2) 先在 App 私有 filesDir/tag-write/<id>/ 生成写好标签的临时文件并校验，同时保留原文件完整备份。
+        val workDir = fileTagWorkDir ?: withContext(Dispatchers.IO) { LocalFileTagStorage.createWorkDir(app) }.also {
+            fileTagWorkDir = it
+        }
+        var source = fileTagSourceFile?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        if (source == null) {
+            logFileTagStage(FileTagWriteMessages.STAGE_PREPARE, "私有源副本不在，尝试重新从原文件读取可写源")
+            source = withContext(Dispatchers.IO) { LocalFileTagStorage.readableSource(app, target, workDir) }
+                ?.also { fileTagSourceFile = it }
+        }
+        if (source == null) {
+            logFileTagStage(FileTagWriteMessages.STAGE_PREPARE, "原文件不可读，无法生成临时文件")
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_PREPARE,
+                "原文件不可读，无法生成临时文件；原文件未改动",
+                originalIntact = true,
+            )
+            return
+        }
+        logFileTagStage(
+            FileTagWriteMessages.STAGE_PREPARE,
+            "开始在 App 私有目录生成临时文件并备份：workDir=${workDir.absolutePath}，源=${source.absolutePath}",
+        )
+        val extension = target.displayName.substringAfterLast('.', "")
+            .ifBlank { source.extension }
+            .ifBlank { "bin" }
+        val preparedResult = withContext(Dispatchers.IO) {
+            FileTagWritePreparer.prepareFromSource(workDir, source, extension, values, options, old)
+        }
+        val prepared = preparedResult.first
+        if (prepared == null) {
+            val reason = preparedResult.second.ifBlank { "未知原因" }
+            logFileTagStage(FileTagWriteMessages.STAGE_PREPARE, "生成临时文件失败：$reason")
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_PREPARE,
+                "准备临时文件失败：$reason；原文件未改动",
+                originalIntact = true,
+            )
+            return
+        }
+        if (!withContext(Dispatchers.IO) { LocalFileTagStorage.isDecodable(app, prepared.tempFile) }) {
+            logFileTagStage(FileTagWriteMessages.STAGE_PREPARE, "临时文件 MediaExtractor 解码校验失败：${prepared.tempFile.absolutePath}")
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_PREPARE,
+                "临时文件音频解码校验失败（MediaExtractor 未识别到音频轨道）；原文件未改动",
+                originalIntact = true,
+            )
+            return
+        }
+        val pending = PendingFileTagWrite(
+            id = UUID.randomUUID().toString(),
+            trackId = state.trackId.orEmpty(),
+            trackTitle = state.trackTitle,
+            trackUri = fileTagTrackUri ?: target.originalUri?.toString().orEmpty(),
+            displayPath = target.displayPath.ifBlank { state.filePath },
+            displayName = target.displayName.ifBlank { File(prepared.tempFile.absolutePath).name },
+            format = state.format,
+            values = values,
+            options = options,
+            old = old,
+            workDirPath = workDir.absolutePath,
+            sourceFilePath = source.absolutePath,
+            tempFilePath = prepared.tempFile.absolutePath,
+            backupFilePath = prepared.backupFile.absolutePath,
+            sourceDigest = prepared.sourceDigest,
+            tempDigest = prepared.tempDigest,
+            mediaUri = target.mediaUri?.toString(),
+            safDocumentId = target.safDocumentId,
+            safTreeUri = target.safTreeUri?.toString(),
+            stage = "prepared",
+        )
+        val saved = persistPending(pending)
+        if (!saved) {
+            logFileTagStage(FileTagWriteMessages.STAGE_SAVE_STATE, "状态文件写入失败：${fileTagStore.stateFile.absolutePath}")
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_SAVE_STATE,
+                "待写状态落盘失败（${fileTagStore.stateFile.absolutePath}），未申请授权、未写入；原文件未改动",
+                originalIntact = true,
+            )
+            return
+        }
+        fileTagPending = pending
+        logFileTagStage(
+            FileTagWriteMessages.STAGE_PREPARE,
+            "临时文件生成并通过读回/解码校验：${prepared.tempFile.absolutePath}（${prepared.tempFile.length()}B，tempDigest=${prepared.tempDigest.take(12)}…）；备份：${prepared.backupFile.absolutePath}（sourceDigest=${prepared.sourceDigest.take(12)}…）；待写状态已落盘：${fileTagStore.stateFile.absolutePath}",
+        )
+        continuePendingAuthorization(pending, target)
+    }
+
+    private suspend fun resolveTargetForPending(pending: PendingFileTagWrite): LocalAudioFile? {
+        val resolved = if (pending.trackUri.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching { LocalFileTagStorage.resolve(app, pending.trackUri) }.getOrNull()
+            }
+        } else null
+        var target = resolved
+        if (target == null) {
+            val file = pending.displayPath.takeIf { it.startsWith("/") }?.let { File(it) }?.takeIf { it.exists() }
+            val orig = pending.trackUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            val media = pending.mediaUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (file == null && orig == null && media == null && pending.safDocumentId == null) return null
+            target = LocalAudioFile(
+                file = file,
+                originalUri = orig,
+                mediaUri = media,
+                safDocumentId = pending.safDocumentId,
+                safTreeUri = pending.safTreeUri?.let { runCatching { Uri.parse(it) }.getOrNull() },
+                displayPath = pending.displayPath,
+                displayName = pending.displayName,
+                directWritable = false,
+                reason = null,
+                requiresMediaReadPermission = false,
+            )
+        }
+        val savedMedia = pending.mediaUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (target.mediaUri == null && savedMedia != null) {
+            target = target.copy(mediaUri = savedMedia, reason = null, requiresMediaReadPermission = false)
+        }
+        if (target.safDocumentId == null && pending.safDocumentId != null) {
+            target = target.copy(safDocumentId = pending.safDocumentId)
+        }
+        if (target.safTreeUri == null && pending.safTreeUri != null) {
+            target = target.copy(safTreeUri = runCatching { Uri.parse(pending.safTreeUri) }.getOrNull())
+        }
+        if (target.displayPath.isBlank()) target = target.copy(displayPath = pending.displayPath)
+        if (target.displayName.isBlank()) target = target.copy(displayName = pending.displayName)
+        val hasRoute = target.mediaUri != null || target.safDocumentId != null ||
+            target.originalUri?.scheme == "content" || target.file?.exists() == true
+        return target.takeIf { hasRoute }
+    }
+
+    private suspend fun resumePendingFileTagWrite(pending: PendingFileTagWrite) {
+        val target = resolveTargetForPending(pending)
+        if (target == null) {
+            logFileTagStage(FileTagWriteMessages.STAGE_RESTORE_STATE, "无法重新定位目标文件：${pending.trackUri}")
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_RESTORE_STATE,
+                "无法重新定位目标文件（URI=${pending.trackUri}），未写入；原文件未改动",
+                originalIntact = true,
+            )
+            return
+        }
+        fileTagTarget = target
+        fileTagTrackUri = pending.trackUri
+        val (prepared, error) = ensurePreparedForPending(pending, target)
+        if (prepared == null) {
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_REGENERATE,
+                error.ifBlank { "临时文件再生失败，未写入；原文件未改动" },
+                originalIntact = true,
+            )
+            return
+        }
+        val now = fileTagPending ?: pending
+        logFileTagStage(
+            FileTagWriteMessages.STAGE_RESTORE_STATE,
+            "待写任务已恢复：临时文件与备份校验通过，目标=${target.displayPath}，继续申请系统授权",
+        )
+        continuePendingAuthorization(now, target)
+    }
+
+    private suspend fun ensurePreparedForPending(
+        pending: PendingFileTagWrite,
+        target: LocalAudioFile?,
+    ): Pair<FileTagWritePreparer.PreparedFiles?, String> {
+        val workDir = pending.workDirPath.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?: fileTagWorkDir
+            ?: return null to "待写任务缺少私有工作目录路径，无法检查/再生临时文件"
+        if (fileTagWorkDir == null) fileTagWorkDir = workDir
+        val backup = File(pending.backupFilePath)
+        val temp = File(pending.tempFilePath)
+        val backupValid = backup.exists() && backup.isFile && backup.length() > 0L &&
+            (pending.sourceDigest.isBlank() || withContext(Dispatchers.IO) { LocalFileTagStorage.sha256(backup) == pending.sourceDigest })
+        val tempValid = temp.exists() && temp.isFile && temp.length() > 0L &&
+            (pending.tempDigest.isBlank() || withContext(Dispatchers.IO) { LocalFileTagStorage.sha256(temp) == pending.tempDigest })
+        if (!backupValid || !tempValid) {
+            logFileTagStage(
+                FileTagWriteMessages.STAGE_REGENERATE,
+                "检查到临时/备份文件缺失或摘要不一致（backupOk=$backupValid，tempOk=$tempValid，tempPath=${temp.absolutePath}），开始自动再生",
+            )
+        }
+        var sourceCandidate = fileTagSourceFile?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+            ?: File(pending.sourceFilePath).takeIf { it.exists() && it.isFile && it.length() > 0L }
+        if ((!backupValid || !tempValid) && sourceCandidate == null && target != null) {
+            sourceCandidate = withContext(Dispatchers.IO) {
+                LocalFileTagStorage.readableSource(app, target, workDir)
+            }?.also { fileTagSourceFile = it }
+        }
+        val result = withContext(Dispatchers.IO) {
+            FileTagWritePreparer.ensurePending(pending, sourceCandidate) { message ->
+                logFileTagStage(FileTagWriteMessages.STAGE_REGENERATE, message)
+            }
+        }
+        val ensured = result.first
+        if (ensured == null) {
+            val reason = result.second.ifBlank { "未知原因" }
+            logFileTagStage(FileTagWriteMessages.STAGE_REGENERATE, "临时文件再生失败：$reason")
+            return null to "临时文件缺失后自动再生失败：$reason；未写入；原文件未改动"
+        }
+        if (ensured.regenerated) {
+            val detail = "已从备份/原文件重新生成临时文件并校验：${ensured.prepared.tempFile.absolutePath}（${ensured.prepared.tempFile.length()}B，tempDigest=${ensured.prepared.tempDigest.take(12)}…）"
+            logFileTagStage(FileTagWriteMessages.STAGE_REGENERATE, detail)
+        }
+        if (!withContext(Dispatchers.IO) { LocalFileTagStorage.isDecodable(app, ensured.prepared.tempFile) }) {
+            logFileTagStage(FileTagWriteMessages.STAGE_REGENERATE, "再生后临时文件 MediaExtractor 解码校验失败")
+            return null to "临时文件音频解码校验失败（MediaExtractor 未识别到音频轨道），未写入；原文件未改动"
+        }
+        val updated = ensured.pending
+        if (updated != pending) {
+            if (!persistPending(updated)) {
+                return null to "更新后的待写状态落盘失败（${fileTagStore.stateFile.absolutePath}），未写入；原文件未改动"
+            }
+            fileTagPending = updated
+        }
+        if (ensured.regenerated) {
+            logFileTagStage(FileTagWriteMessages.STAGE_REGENERATE, "再生校验完成，继续本次写入")
+        }
+        return ensured.prepared to ""
+    }
+
+    private suspend fun continuePendingAuthorization(pending: PendingFileTagWrite, target: LocalAudioFile) {
+        // 查询 MediaStore 条目需要读取媒体库权限（Android 11+）。授权后回来继续。
+        if (target.requiresMediaReadPermission && !LocalFileTagStorage.hasAudioReadPermission(app)) {
+            val updated = pending.copy(authKind = FileTagAuthorizationKind.MEDIA_READ_PERMISSION.name, stage = "awaiting_media_read")
+            if (!persistPending(updated)) {
+                finishFileTagFailure(
+                    FileTagWriteMessages.STAGE_SAVE_STATE,
+                    "待写状态落盘失败（${fileTagStore.stateFile.absolutePath}），未申请授权、未写入；原文件未改动",
+                    originalIntact = true,
+                )
+                return
+            }
+            fileTagPending = updated
+            fileTagAwaitingAuthKind = FileTagAuthorizationKind.MEDIA_READ_PERMISSION
+            logFileTagStage(FileTagWriteMessages.STAGE_AUTH, "申请媒体读取权限：${LocalFileTagStorage.audioReadPermission()}，授权回调后自动继续")
+            emitFileTagAuthorizationRequest(
+                kind = FileTagAuthorizationKind.MEDIA_READ_PERMISSION,
+                permission = LocalFileTagStorage.audioReadPermission(),
+            )
+            return
+        }
+
+        // 优先 MediaStore.createWriteRequest 单首写授权（Android 11+）。
+        val mediaUri = target.mediaUri ?: pending.mediaUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (mediaUri != null && LocalFileTagStorage.isMediaStoreItem(mediaUri)) {
+            val sender = LocalFileTagStorage.createMediaStoreWriteRequest(app, mediaUri)
+            if (sender != null) {
+                val updated = pending.copy(
+                    authKind = FileTagAuthorizationKind.MEDIASTORE_WRITE.name,
+                    mediaUri = mediaUri.toString(),
+                    stage = "awaiting_mediastore_write",
+                )
+                if (!persistPending(updated)) {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_SAVE_STATE,
+                        "待写状态落盘失败（${fileTagStore.stateFile.absolutePath}），未申请授权、未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return
+                }
+                fileTagPending = updated
+                fileTagAwaitingAuthKind = FileTagAuthorizationKind.MEDIASTORE_WRITE
+                logFileTagStage(
+                    FileTagWriteMessages.STAGE_AUTH,
+                    "发起 MediaStore.createWriteRequest 单首写授权，URI=$mediaUri；临时文件已保留在 ${updated.tempFilePath}",
+                )
+                emitFileTagAuthorizationRequest(
+                    kind = FileTagAuthorizationKind.MEDIASTORE_WRITE,
+                    intentSender = sender,
+                )
+                return
+            }
+            logFileTagStage(FileTagWriteMessages.STAGE_AUTH, "createWriteRequest 返回空，回退 SAF 文件夹授权")
+        }
+
+        // 回退 SAF：选择包含该歌曲的文件夹并申请持久读写授权。
+        val canSaf = target.safDocumentId != null || target.file != null ||
+            target.originalUri?.scheme == "content" || pending.safDocumentId != null ||
+            pending.trackUri.startsWith("content://")
+        if (canSaf) {
+            val treeUri = target.safTreeUri ?: pending.safTreeUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            val updated = pending.copy(
+                authKind = FileTagAuthorizationKind.SAF_TREE.name,
+                safDocumentId = target.safDocumentId ?: pending.safDocumentId,
+                safTreeUri = treeUri?.toString(),
+                stage = "awaiting_saf_tree",
+            )
+            if (!persistPending(updated)) {
+                finishFileTagFailure(
+                    FileTagWriteMessages.STAGE_SAVE_STATE,
+                    "待写状态落盘失败（${fileTagStore.stateFile.absolutePath}），未申请授权、未写入；原文件未改动",
+                    originalIntact = true,
+                )
+                return
+            }
+            fileTagPending = updated
+            fileTagAwaitingAuthKind = FileTagAuthorizationKind.SAF_TREE
+            logFileTagStage(
+                FileTagWriteMessages.STAGE_AUTH,
+                "发起 SAF 文件夹授权选择，初始目录=${treeUri ?: "未指定"}；授权后自动匹配这首歌并续写",
+            )
+            emitFileTagAuthorizationRequest(
+                kind = FileTagAuthorizationKind.SAF_TREE,
+                initialTreeUri = treeUri,
+            )
+            return
+        }
+        finishFileTagFailure(
+            FileTagWriteMessages.STAGE_AUTH,
+            "无法申请系统写权限：没有可用的 MediaStore 条目或文档授权路径；原文件未改动",
+            originalIntact = true,
+        )
+    }
+
+    private suspend fun completeFileTagSuccess(
+        snapshot: AudioFileTagSnapshot,
+        localFile: File?,
+        changedUri: Uri?,
+        message: String,
+    ) {
+        val state = _fileTagWrite.value
+        if (!state.trackId.isNullOrBlank()) {
+            runCatching { library.refreshAfterFileTagWrite(state.trackId, snapshot) }
+            if (changedUri != null) LocalFileTagStorage.notifyMediaChanged(app, changedUri)
+            LocalFileTagStorage.scanMedia(app, localFile)
+        }
+        cleanupFileTagSession(deleteFiles = true)
+        _fileTagWrite.value = state.copy(
+            writing = false,
+            waitingAuthorization = false,
+            authorizationRequest = null,
+            resultSuccess = true,
+            resultMessage = message,
+            resultSnapshot = snapshot,
+            error = null,
+            resultOriginalIntact = true,
+            resultStage = null,
+            stageLog = recentFileTagStageTrace(20),
+        )
+    }
+
+    private fun finishFileTagFailure(
+        stage: String,
+        message: String,
+        originalIntact: Boolean,
+        retainBackup: Boolean = false,
+        snapshot: AudioFileTagSnapshot? = null,
+        clearPending: Boolean = false,
+    ) {
+        if (retainBackup) fileTagRetainWorkDir = true
+        logFileTagStage(stage, "失败：$message")
+        if (clearPending) {
+            cleanupFileTagSession(deleteFiles = true)
+        } else {
+            fileTagAwaitingAuthKind = null
+            fileTagTarget = null
+            fileTagSourceFile = null
+        }
+        _fileTagWrite.value = _fileTagWrite.value.copy(
+            writing = false,
+            waitingAuthorization = false,
+            authorizationRequest = null,
+            resultSuccess = false,
+            resultMessage = message,
+            resultSnapshot = snapshot,
+            error = message,
+            resultOriginalIntact = originalIntact,
+            resultStage = stage,
+            stageLog = recentFileTagStageTrace(20),
+        )
+    }
+
+    private fun effectiveAuthKind(state: FileTagWriteUiState): FileTagAuthorizationKind? =
+        state.authorizationRequest?.kind ?: fileTagAwaitingAuthKind
+
+    fun onFileTagMediaReadPermissionResult(granted: Boolean) {
+        fileTagLaunchingRequest = null
+        val state = _fileTagWrite.value
+        val expected = effectiveAuthKind(state)
+        if (expected != FileTagAuthorizationKind.MEDIA_READ_PERMISSION) return
+        _fileTagWrite.value = state.copy(authorizationRequest = null, waitingAuthorization = false)
+        fileTagAwaitingAuthKind = null
+        if (!granted) {
+            logFileTagStage(FileTagWriteMessages.STAGE_AUTH_CALLBACK, "用户在系统权限弹窗拒绝 READ_MEDIA_AUDIO/READ_EXTERNAL_STORAGE")
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                FileTagWriteMessages.mediaPermissionDenied(),
+                originalIntact = true,
+                clearPending = true,
+            )
+            return
+        }
+        fileTagJob?.cancel()
+        fileTagJob = viewModelScope.launch {
+            try {
+                logFileTagStage(FileTagWriteMessages.STAGE_AUTH_CALLBACK, "媒体读取权限已允许，自动继续")
+                val pending = currentPendingTask() ?: run {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                        "媒体权限已允许，但未找到待写任务状态，未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                val target = resolveTargetForPending(pending) ?: run {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_RESTORE_STATE,
+                        "媒体权限已允许，但无法重新定位目标文件（URI=${pending.trackUri}），未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                fileTagTarget = target
+                val updated = pending.copy(
+                    mediaUri = target.mediaUri?.toString() ?: pending.mediaUri,
+                    safDocumentId = target.safDocumentId ?: pending.safDocumentId,
+                    safTreeUri = target.safTreeUri?.toString() ?: pending.safTreeUri,
+                    authKind = null,
+                )
+                if (!persistPending(updated)) {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_SAVE_STATE,
+                        "待写状态落盘失败（${fileTagStore.stateFile.absolutePath}），未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                fileTagPending = updated
+                _fileTagWrite.value = _fileTagWrite.value.copy(
+                    filePath = target.displayPath,
+                    writing = true,
+                    waitingAuthorization = false,
+                )
+                resumePendingFileTagWrite(updated)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                finishFileTagFailure(
+                    FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                    "读取本地文件失败：${error.message ?: "未知错误"}；原文件未改动",
+                    originalIntact = true,
+                )
+            }
+        }
+    }
+
+    fun onFileTagWriteRequestResult(granted: Boolean) {
+        fileTagLaunchingRequest = null
+        val state = _fileTagWrite.value
+        val expected = effectiveAuthKind(state)
+        if (expected != FileTagAuthorizationKind.MEDIASTORE_WRITE) return
+        _fileTagWrite.value = state.copy(authorizationRequest = null, waitingAuthorization = false)
+        fileTagAwaitingAuthKind = null
+        if (!granted) {
+            logFileTagStage(FileTagWriteMessages.STAGE_AUTH_CALLBACK, "用户在 MediaStore 写授权弹窗点拒绝")
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                FileTagWriteMessages.mediaStoreWriteDenied(),
+                originalIntact = true,
+                clearPending = true,
+            )
+            return
+        }
+        fileTagJob?.cancel()
+        fileTagJob = viewModelScope.launch {
+            try {
+                logFileTagStage(FileTagWriteMessages.STAGE_AUTH_CALLBACK, "MediaStore 写授权已允许，自动继续写入")
+                val current = currentPendingTask() ?: run {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                        "系统授权已允许，但待写任务状态丢失（App 私有状态文件与内存均不存在），未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                val target = resolveTargetForPending(current) ?: run {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_RESTORE_STATE,
+                        "系统授权已允许，但无法重新定位目标文件（URI=${current.trackUri}），未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                fileTagTarget = target
+                val uri = target.mediaUri ?: current.mediaUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                if (uri == null) {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                        "MediaStore 授权回调缺少目标 URI，未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                _fileTagWrite.value = _fileTagWrite.value.copy(writing = true, waitingAuthorization = false)
+                performAuthorizedTransfer(uri, target, current)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                finishFileTagFailure(
+                    FileTagWriteMessages.STAGE_STREAM_WRITE,
+                    "写入过程异常：${error.message ?: "未知错误"}；原文件未改动",
+                    originalIntact = true,
+                )
+            }
+        }
+    }
+
+    fun onFileTagWriteTreeResult(treeUri: Uri?) {
+        fileTagLaunchingRequest = null
+        val state = _fileTagWrite.value
+        val expected = effectiveAuthKind(state)
+        if (expected != FileTagAuthorizationKind.SAF_TREE) return
+        _fileTagWrite.value = state.copy(authorizationRequest = null, waitingAuthorization = false)
+        fileTagAwaitingAuthKind = null
+        if (treeUri == null) {
+            logFileTagStage(FileTagWriteMessages.STAGE_AUTH_CALLBACK, "用户取消 SAF 文件夹授权选择")
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                FileTagWriteMessages.safTreeDenied(),
+                originalIntact = true,
+                clearPending = true,
+            )
+            return
+        }
+        fileTagJob?.cancel()
+        fileTagJob = viewModelScope.launch {
+            try {
+                logFileTagStage(FileTagWriteMessages.STAGE_AUTH_CALLBACK, "SAF 已选择文件夹：$treeUri")
+                val current = currentPendingTask() ?: run {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                        "已选择文件夹，但待写任务状态丢失，未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                val target = resolveTargetForPending(current) ?: run {
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_RESTORE_STATE,
+                        "已选择文件夹，但无法重新定位目标文件（URI=${current.trackUri}），未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                fileTagTarget = target
+                val persisted = withContext(Dispatchers.IO) {
+                    LocalFileTagStorage.persistTreeWritePermission(app, treeUri)
+                }
+                val docUri = withContext(Dispatchers.IO) {
+                    LocalFileTagStorage.resolveDocumentUriInTree(treeUri, target)
+                }
+                if (docUri == null) {
+                    logFileTagStage(FileTagWriteMessages.STAGE_AUTH_CALLBACK, "所选文件夹不包含目标歌曲：tree=$treeUri，path=${target.displayPath}")
+                    finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_AUTH_CALLBACK,
+                        "所选文件夹不包含这首歌（请选择包含该歌曲的 Music 或上级文件夹），未写入；原文件未改动",
+                        originalIntact = true,
+                    )
+                    return@launch
+                }
+                if (!persisted) {
+                    logFileTagStage(FileTagWriteMessages.STAGE_AUTH, "文件夹授权未能持久化（少数 provider 限制），本次仍尝试写入")
+                }
+                _fileTagWrite.value = _fileTagWrite.value.copy(writing = true, waitingAuthorization = false)
+                performAuthorizedTransfer(docUri, target, current)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                finishFileTagFailure(
+                    FileTagWriteMessages.STAGE_STREAM_WRITE,
+                    "写入过程异常：${error.message ?: "未知错误"}；原文件未改动",
+                    originalIntact = true,
+                )
+            }
+        }
+    }
+
+    fun onFileTagAuthorizationLaunchFailed() {
+        val state = _fileTagWrite.value
+        val request = state.authorizationRequest ?: fileTagLaunchingRequest ?: return
+        fileTagLaunchingRequest = null
+        _fileTagWrite.value = state.copy(authorizationRequest = null, waitingAuthorization = false)
+        fileTagJob?.cancel()
+        fileTagJob = viewModelScope.launch {
+            try {
+                logFileTagStage(FileTagWriteMessages.STAGE_AUTH, "无法启动系统授权界面：kind=${request.kind}")
+                val pending = currentPendingTask()
+                val target = pending?.let { resolveTargetForPending(it) } ?: fileTagTarget
+                val canSaf = target != null && (
+                    target.safDocumentId != null || target.file != null ||
+                        target.originalUri?.scheme == "content" || pending?.safDocumentId != null ||
+                        pending?.trackUri?.startsWith("content://") == true
+                    )
+                when (request.kind) {
+                    FileTagAuthorizationKind.MEDIASTORE_WRITE,
+                    FileTagAuthorizationKind.MEDIA_READ_PERMISSION,
+                    -> {
+                        val canFallback = request.kind == FileTagAuthorizationKind.MEDIASTORE_WRITE || canSaf
+                        if (canFallback && canSaf && pending != null) {
+                            val treeUri = target?.safTreeUri ?: pending.safTreeUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                            val updated = pending.copy(
+                                authKind = FileTagAuthorizationKind.SAF_TREE.name,
+                                safDocumentId = target?.safDocumentId ?: pending.safDocumentId,
+                                safTreeUri = treeUri?.toString(),
+                                stage = "awaiting_saf_tree",
+                            )
+                            if (persistPending(updated)) {
+                                fileTagPending = updated
+                                fileTagAwaitingAuthKind = FileTagAuthorizationKind.SAF_TREE
+                                logFileTagStage(FileTagWriteMessages.STAGE_AUTH, "自动回退 SAF 文件夹授权，初始目录=${treeUri ?: "未指定"}")
+                                emitFileTagAuthorizationRequest(
+                                    kind = FileTagAuthorizationKind.SAF_TREE,
+                                    initialTreeUri = treeUri,
+                                )
+                                return@launch
+                            }
+                        }
+                        finishFileTagFailure(
+                            FileTagWriteMessages.STAGE_AUTH,
+                            if (request.kind == FileTagAuthorizationKind.MEDIA_READ_PERMISSION) {
+                                "无法发起系统媒体权限请求，且没有可用的文件夹授权路径，未写入；原文件未改动"
+                            } else {
+                                "无法发起系统写权限弹窗，且没有可用的文件夹授权路径，未写入；原文件未改动。请确认系统文件选择器可用后重试"
+                            },
+                            originalIntact = true,
+                        )
+                    }
+                    FileTagAuthorizationKind.SAF_TREE -> finishFileTagFailure(
+                        FileTagWriteMessages.STAGE_AUTH,
+                        "无法发起系统文件夹授权选择器，未写入；原文件未改动。请确认系统文件选择器可用后重试",
+                        originalIntact = true,
+                    )
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                finishFileTagFailure(
+                    FileTagWriteMessages.STAGE_AUTH,
+                    "发起系统授权异常：${error.message ?: "未知错误"}；原文件未改动",
+                    originalIntact = true,
+                )
+            }
+        }
+    }
+
+    private suspend fun performAuthorizedTransfer(uri: Uri, target: LocalAudioFile, pendingArg: PendingFileTagWrite?) {
+        val pending = pendingArg ?: currentPendingTask() ?: run {
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_STREAM_WRITE,
+                "找不到待写任务状态（临时文件路径/匹配字段均未恢复），未写入；原文件未改动",
+                originalIntact = true,
+            )
+            return
+        }
+        fileTagPending = pending
+        val workDir = pending.workDirPath.takeIf { it.isNotBlank() }?.let { File(it) } ?: fileTagWorkDir
+        if (workDir == null) {
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_STREAM_WRITE,
+                "待写任务缺少私有工作目录，未写入；原文件未改动",
+                originalIntact = true,
+            )
+            return
+        }
+        fileTagWorkDir = workDir
+
+        // 授权回调进来先检查/再生临时文件；即使授权期间临时文件被清理也能从备份或原文件恢复后继续。
+        val (prepared, prepareError) = ensurePreparedForPending(pending, target)
+        if (prepared == null) {
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_REGENERATE,
+                prepareError.ifBlank { "临时文件缺失且自动再生失败，未写入；原文件未改动" },
+                originalIntact = true,
+            )
+            return
+        }
+        val pendingNow = fileTagPending ?: pending
+        _fileTagWrite.value = _fileTagWrite.value.copy(writing = true, waitingAuthorization = false)
+        logFileTagStage(
+            FileTagWriteMessages.STAGE_STREAM_WRITE,
+            "临时文件就绪：${prepared.tempFile.absolutePath}（${prepared.tempFile.length()}B）；开始截断流式写入授权 URI=$uri",
+        )
+        val extension = prepared.tempFile.extension.ifBlank { "bin" }
+        val outcome = withContext(Dispatchers.IO) {
+            val written = LocalFileTagStorage.writeBytesToUri(app, uri, prepared.tempFile)
+            if (!written.success) {
+                logFileTagStage(FileTagWriteMessages.STAGE_STREAM_WRITE, "流式写入失败：${written.message}")
+                return@withContext AuthorizedWriteOutcome(
+                    false,
+                    FileTagWriteMessages.STAGE_STREAM_WRITE,
+                    "写入授权 URI 失败：${written.message.ifBlank { "未知 I/O 错误" }}",
+                    originalMayBeModified = written.modified,
+                )
+            }
+            logFileTagStage(FileTagWriteMessages.STAGE_STREAM_WRITE, "流式写入完成，开始读回核对")
+            val verifyFile = File(workDir, "verify.$extension")
+            if (!LocalFileTagStorage.copyUriToFile(app, uri, verifyFile)) {
+                logFileTagStage(FileTagWriteMessages.STAGE_VERIFY, "写入后无法读回文件进行核对")
+                return@withContext AuthorizedWriteOutcome(
+                    false,
+                    FileTagWriteMessages.STAGE_VERIFY,
+                    "写入后无法读回文件进行核对",
+                )
+            }
+            if (verifyFile.length() != prepared.tempFile.length()) {
+                val msg = "写入后文件大小不一致（应为 ${prepared.tempFile.length()} 字节，实际 ${verifyFile.length()} 字节）"
+                logFileTagStage(FileTagWriteMessages.STAGE_VERIFY, msg)
+                return@withContext AuthorizedWriteOutcome(false, FileTagWriteMessages.STAGE_VERIFY, msg)
+            }
+            val snapshot = AudioFileTagWriter.read(verifyFile)
+            if (snapshot == null) {
+                logFileTagStage(FileTagWriteMessages.STAGE_VERIFY, "写入后无法解析文件标签")
+                return@withContext AuthorizedWriteOutcome(
+                    false,
+                    FileTagWriteMessages.STAGE_VERIFY,
+                    "写入后无法解析文件标签",
+                )
+            }
+            val mismatch = FileTagWritePreparer.verifySnapshot(snapshot, pendingNow.values, pendingNow.options, pendingNow.old)
+            if (mismatch != null) {
+                val msg = "写入后读回核对失败：$mismatch"
+                logFileTagStage(FileTagWriteMessages.STAGE_VERIFY, msg)
+                return@withContext AuthorizedWriteOutcome(false, FileTagWriteMessages.STAGE_VERIFY, msg, snapshot)
+            }
+            if (!LocalFileTagStorage.isDecodable(app, verifyFile)) {
+                logFileTagStage(FileTagWriteMessages.STAGE_VERIFY, "写入后音频解码校验失败")
+                return@withContext AuthorizedWriteOutcome(
+                    false,
+                    FileTagWriteMessages.STAGE_VERIFY,
+                    "写入后音频解码校验失败",
+                    snapshot,
+                )
+            }
+            logFileTagStage(
+                FileTagWriteMessages.STAGE_VERIFY,
+                "读回核对通过：字段/封面=${snapshot.coverBytes}B/歌词=${snapshot.lyrics.length}字（时间轴=${snapshot.timedLyrics}）/大小=${verifyFile.length()}B/解码=OK",
+            )
+            AuthorizedWriteOutcome(true, FileTagWriteMessages.STAGE_VERIFY, "", snapshot)
+        }
+        if (outcome.success && outcome.snapshot != null) {
+            logFileTagStage(
+                FileTagWriteMessages.STAGE_VERIFY,
+                "写入成功，刷新本地曲库与 MediaStore",
+            )
+            completeFileTagSuccess(
+                outcome.snapshot,
+                target.file,
+                uri,
+                "已通过系统授权写入原文件，读回核对字段、封面、歌词和解码校验通过",
+            )
+            return
+        }
+
+        if (!outcome.originalMayBeModified) {
+            logFileTagStage(
+                FileTagWriteMessages.STAGE_RESTORE_BACKUP,
+                "写入在打开输出流/截断之前就失败，原文件未发生改动，无需恢复",
+            )
+            finishFileTagFailure(
+                outcome.stage,
+                "${outcome.message}；原文件未被改动",
+                originalIntact = true,
+                snapshot = outcome.snapshot,
+            )
+            return
+        }
+
+        // 写入阶段可能已经动过原文件：先核对当前 URI 内容的 SHA-256；不一致再用完整备份恢复并复核。
+        logFileTagStage(
+            FileTagWriteMessages.STAGE_RESTORE_BACKUP,
+            "写入/核对失败（${outcome.stage}：${outcome.message}），开始核对原文件 SHA-256，必要时用备份恢复",
+        )
+        val restore = withContext(Dispatchers.IO) {
+            val preCheckFile = File(workDir, "pre-restore-check.$extension")
+            val copiedBefore = LocalFileTagStorage.copyUriToFile(app, uri, preCheckFile)
+            val beforeDigest = if (copiedBefore) LocalFileTagStorage.sha256(preCheckFile) else ""
+            if (copiedBefore && beforeDigest == pendingNow.sourceDigest) {
+                logFileTagStage(FileTagWriteMessages.STAGE_RESTORE_BACKUP, "当前原文件 SHA-256 已与写入前一致，无需重写备份")
+                return@withContext AuthorizedRestoreOutcome(true, true, "", beforeDigest)
+            }
+            val restoreAttempt = LocalFileTagStorage.writeBytesToUri(app, uri, prepared.backupFile)
+            val checkFile = File(workDir, "restore-verify.$extension")
+            val copied = LocalFileTagStorage.copyUriToFile(app, uri, checkFile)
+            val actualDigest = if (copied) LocalFileTagStorage.sha256(checkFile) else ""
+            val digestOk = copied && actualDigest == pendingNow.sourceDigest
+            AuthorizedRestoreOutcome(
+                intact = digestOk,
+                wasAlreadyIntact = false,
+                message = restoreAttempt.message,
+                actualDigest = actualDigest,
+            )
+        }
+        if (restore.intact) {
+            if (restore.wasAlreadyIntact) {
+                logFileTagStage(FileTagWriteMessages.STAGE_RESTORE_BACKUP, "原文件当前内容与写入前一致，未被修改")
+                finishFileTagFailure(
+                    outcome.stage,
+                    "${outcome.message}；原文件 SHA-256 与写入前一致，未被修改",
+                    originalIntact = true,
+                    snapshot = outcome.snapshot,
+                )
+            } else {
+                logFileTagStage(FileTagWriteMessages.STAGE_RESTORE_BACKUP, "备份恢复完成，恢复后 SHA-256 与写入前一致")
+                finishFileTagFailure(
+                    outcome.stage,
+                    "${outcome.message}；已用备份恢复原文件（SHA-256 与写入前一致），原文件完好",
+                    originalIntact = true,
+                    snapshot = outcome.snapshot,
+                )
+            }
+        } else {
+            logFileTagStage(
+                FileTagWriteMessages.STAGE_RESTORE_BACKUP,
+                "恢复失败：${restore.message.ifBlank { "恢复后 SHA-256 不一致（实际=${restore.actualDigest.take(12)}…，应为=${pendingNow.sourceDigest.take(12)}…）" }}",
+            )
+            val backupPath = prepared.backupFile.absolutePath
+            finishFileTagFailure(
+                FileTagWriteMessages.STAGE_RESTORE_BACKUP,
+                "${outcome.message}；且自动恢复原文件失败（${restore.message.ifBlank { "恢复后校验不一致" }}；当前 SHA-256=${restore.actualDigest.take(12)}…，应为=${pendingNow.sourceDigest.take(12)}…）。原文件备份保留在应用私有目录：$backupPath；请从备份恢复或重新导入该文件",
+                originalIntact = false,
+                retainBackup = true,
+                snapshot = outcome.snapshot,
+            )
+        }
+    }
+
+    fun dismissFileTagWrite() {
+        fileTagJob?.cancel()
+        logFileTagStage(FileTagWriteMessages.STAGE_CLEANUP, "用户关闭写入弹窗/取消本次待写任务，清理私有临时文件与状态")
+        cleanupFileTagSession(deleteFiles = true)
+        _fileTagWrite.value = FileTagWriteUiState()
     }
 
     fun dismissMetadataMatch() {
@@ -4570,4 +6268,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val MAX_FONT_BYTES = 256L * 1024 * 1024
         val TTML_ROOT = Regex("<(?:\\w+:)?tt(?:\\s|>)", RegexOption.IGNORE_CASE)
     }
+}
+
+/** 下载摘要里显示的体积：8.6 MB */
+private fun humanBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "%.2f GB".format(java.util.Locale.ROOT, bytes / 1024.0 / 1024 / 1024)
+    bytes >= 1024L * 1024 -> "%.1f MB".format(java.util.Locale.ROOT, bytes / 1024.0 / 1024)
+    bytes >= 1024L -> "%.0f KB".format(java.util.Locale.ROOT, bytes / 1024.0)
+    else -> "$bytes B"
 }

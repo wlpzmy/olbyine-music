@@ -246,8 +246,15 @@ data class UserSettings(
     val downloadSkipDuplicates: Boolean = false,
     /** 不自动跳过时，遇到下载过的歌先问一句 */
     val downloadAskDuplicates: Boolean = true,
-    val kuwoQualityWifi: String = "320k",
-    val kuwoQualityMobile: String = "320k",
+    /** 下载文件名模块顺序，见 DownloadFileNameFormat.MODULES；默认歌曲名-歌手 */
+    val downloadFileNameModules: List<String> = DownloadFileNameFormat.DEFAULT_MODULES,
+    /** 下载文件名模块之间的分隔符，见 DownloadFileNameFormat.SEPARATORS */
+    val downloadFileNameSeparator: String = DownloadFileNameFormat.DEFAULT_SEPARATOR,
+    /** 洛雪播放音质默认请求母带，自定义源没有声明 master 时会自动按档降级 */
+    val kuwoQualityWifi: String = "master",
+    val kuwoQualityMobile: String = "master",
+    /** 洛雪曲目默认下载音质：默认直接选母带，自定义源不支持时自动降级 */
+    val lxDownloadQuality: String = "master",
     val openPlayerOnPlay: Boolean = true,
     val autoUpdateCheck: Boolean = true,
     val neteaseQualityWifi: String = "exhigh",

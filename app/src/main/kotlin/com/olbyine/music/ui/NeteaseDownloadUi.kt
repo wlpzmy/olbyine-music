@@ -103,6 +103,81 @@ internal fun NeteaseDownloadDialog(
     }
 }
 
+/** 洛雪 / 酷我曲目下载：档位从 128k 到母带（master），自定义源没声明时自动往下降 */
+@Composable
+internal fun LxDownloadDialog(
+    title: String,
+    subtitle: String,
+    defaultLevel: String,
+    saveLyrics: Boolean,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val haptics = rememberHaptics()
+    OlbyineDialog(
+        onDismissRequest = onDismiss,
+        title = "下载「$title」",
+        confirmButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
+    ) {
+        Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+            Text(
+                subtitle + "　·　保存到 " + com.olbyine.music.data.NeteaseDownloader.FOLDER +
+                    if (saveLyrics) "（含 .lrc 歌词）" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            com.olbyine.music.data.KuwoClient.QUALITIES.reversed().forEach { (level, label) ->
+                val selected = com.olbyine.music.data.KuwoClient.normalizeQuality(level) ==
+                    com.olbyine.music.data.KuwoClient.normalizeQuality(defaultLevel)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .10f) else androidx.compose.ui.graphics.Color.Transparent,
+                        )
+                        .clickable {
+                            haptics.tick(com.olbyine.music.data.HapticArea.MENUS)
+                            onPick(level)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StyledIcon(
+                        Icons.Rounded.FileDownload,
+                        null,
+                        Modifier.size(18.dp),
+                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        label,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (selected) {
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = .16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            StyledIcon(Icons.Rounded.Check, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "母带 / 全景声 / Hi-Res 需要洛雪自定义源声明对应档位；不支持时自动降级到脚本支持的最高档，内置直链最高 320k。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 /** 下载过的歌再次下载时的询问；点空白处关闭等于跳过 */
 @Composable
 internal fun DuplicateDownloadDialog(

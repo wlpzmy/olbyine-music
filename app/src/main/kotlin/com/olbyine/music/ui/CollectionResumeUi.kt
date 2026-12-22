@@ -35,6 +35,9 @@ internal val LocalNeteaseDownloadMany = staticCompositionLocalOf<((List<com.olby
 
 internal val LocalDownloadTrack = staticCompositionLocalOf<((com.olbyine.music.data.Track) -> Unit)?> { null }
 
+/** 洛雪 / 酷我歌曲行右侧的下载按钮 */
+internal val LocalLxSongDownload = staticCompositionLocalOf<((com.olbyine.music.data.KuwoSong) -> Unit)?> { null }
+
 internal val LocalNeteaseDownloads = staticCompositionLocalOf<Map<Long, com.olbyine.music.NeteaseDownloadState>> { emptyMap() }
 
 internal val LocalCollectionResume = staticCompositionLocalOf<((String) -> CollectionResumePoint?)?> { null }

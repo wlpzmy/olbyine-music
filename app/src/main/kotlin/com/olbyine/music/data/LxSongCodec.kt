@@ -33,6 +33,7 @@ object LxSongCodec {
         .put("albumId", song.albumId)
         .put("matchFailure", song.matchFailure)
         .put("source", song.source)
+        .put("code", song.code)
         .also { row -> song.original?.let { row.put("original", encodeEntry(it)) } }
 
     fun decode(row: JSONObject): KuwoSong? {
@@ -50,6 +51,7 @@ object LxSongCodec {
             original = original,
             matchFailure = row.optString("matchFailure"),
             source = row.optString("source").ifBlank { "kw" },
+            code = row.optString("code"),
         )
     }
 

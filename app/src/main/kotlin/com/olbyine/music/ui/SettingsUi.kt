@@ -229,6 +229,7 @@ private enum class SettingsPage(val title: String, val subtitle: String, val ico
     LIBRARY("曲库与导入", "过滤视频和短音频、去重、自动补全信息", Icons.Rounded.LibraryMusic),
     ONLINE("在线服务", "网易云账号、Apple Music、WebDAV、监听其他播放器", Icons.Rounded.Cloud),
     DOWNLOADS("下载管理", "已下载的歌曲、占用空间与删除", Icons.Rounded.FileDownloadDone),
+    DOWNLOAD_FILENAME("下载文件名格式", "自定义下载文件的命名模块、顺序与分隔符", Icons.AutoMirrored.Rounded.ShortText),
     BACKUP("备份与恢复", "把配置和登录信息导出，或备份到 WebDAV", Icons.Rounded.Backup),
     HAPTICS("触感反馈", "选择哪些操作带震动", Icons.Rounded.Vibration),
     DIAGNOSTICS("诊断日志", "重现问题、保存日志以便排查", Icons.Rounded.BugReport),
@@ -328,9 +329,10 @@ internal fun SettingsScreen(
                     SettingsPage.AUDIO -> AudioPage(state, viewModel)
                     SettingsPage.EQUALIZER -> EqualizerPage(state, viewModel)
                     SettingsPage.LIBRARY -> LibrarySettingsPage(state, viewModel)
-                    SettingsPage.ONLINE -> OnlineSettingsPage(state, viewModel, onExternalLyrics, onNeteaseLogin)
+                    SettingsPage.ONLINE -> OnlineSettingsPage(state, viewModel, onExternalLyrics, onNeteaseLogin, go)
                     SettingsPage.HAPTICS -> HapticsPage(state, viewModel)
                     SettingsPage.DOWNLOADS -> DownloadManagerPage(viewModel)
+                    SettingsPage.DOWNLOAD_FILENAME -> DownloadFileNamePage(state, viewModel)
                     SettingsPage.BACKUP -> BackupPage(viewModel)
                     SettingsPage.DIAGNOSTICS -> DiagnosticPage(viewModel)
                     SettingsPage.ABOUT -> AboutPage(state, viewModel)
@@ -348,7 +350,7 @@ private fun pagePath(page: SettingsPage): List<SettingsPage>? = when (page) {
     SettingsPage.LOCKSCREEN, SettingsPage.THEME_DESIGN, SettingsPage.PLAYER_DESIGN, SettingsPage.PLAYER_BUTTONS, SettingsPage.WORKSHOP ->
         listOf(SettingsPage.PERSONAL, page)
     SettingsPage.EQUALIZER -> listOf(SettingsPage.SOUND, page)
-    SettingsPage.ONLINE, SettingsPage.DOWNLOADS -> listOf(SettingsPage.MUSIC, page)
+    SettingsPage.ONLINE, SettingsPage.DOWNLOADS, SettingsPage.DOWNLOAD_FILENAME -> listOf(SettingsPage.MUSIC, page)
     SettingsPage.HAPTICS, SettingsPage.BACKUP, SettingsPage.DIAGNOSTICS, SettingsPage.ABOUT -> listOf(SettingsPage.SYSTEM, page)
     else -> null
 }
@@ -454,7 +456,7 @@ private fun CategoryPage(
             AudioPage(state, viewModel)
         }
         SettingsPage.MUSIC -> {
-            links(listOf(SettingsPage.ONLINE, SettingsPage.DOWNLOADS))
+            links(listOf(SettingsPage.ONLINE, SettingsPage.DOWNLOAD_FILENAME, SettingsPage.DOWNLOADS))
             LibrarySettingsPage(state, viewModel)
         }
         SettingsPage.SYSTEM -> links(listOf(SettingsPage.HAPTICS, SettingsPage.BACKUP, SettingsPage.DIAGNOSTICS, SettingsPage.ABOUT))
@@ -1284,7 +1286,169 @@ private fun LibrarySettingsPage(state: MainUiState, viewModel: MainViewModel) {
 }
 
 @Composable
-private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onExternalLyrics: () -> Unit, onNeteaseLogin: () -> Unit) {
+private fun DownloadFileNamePage(state: MainUiState, viewModel: MainViewModel) {
+    val settings = state.settings
+    val format = com.olbyine.music.data.DownloadFileNameFormat
+    val modules = format.normalizeModules(settings.downloadFileNameModules)
+    val separator = format.normalizeSeparator(settings.downloadFileNameSeparator)
+    val sample = format.SAMPLE_FIELDS
+    val preview = format.buildFileName(sample, modules, separator, "flac")
+    val summary = format.summary(modules, separator)
+    val haptics = rememberHaptics()
+    SettingsGroup("实时预览") {
+        Column(Modifier.fillMaxWidth().settingsSearchTarget("下载文件名格式").padding(16.dp)) {
+            Text(
+                "示例：${sample.title} · ${format.normalizeArtist(sample.artist)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(preview, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "其余示例字段：专辑 ${sample.album} · 专辑艺人 ${sample.albumArtist} · 音质 ${format.qualityLabel(sample.quality)} · " +
+                    "来源 ${sample.source} · 年份 ${sample.year} · 曲号 ${sample.trackNumber}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "当前格式：$summary。扩展名由实际下载格式自动附加（如 .flac / .mp3 / .m4a），不写进模板。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    SettingsGroup("模块（从上到下依次拼接）") {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(
+                "默认「歌曲名-歌手」。每个已选模块都可以上移、下移或移除；至少保留一个模块。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        modules.forEachIndexed { index, id ->
+            GroupDivider()
+            val module = format.moduleOf(id)
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ValuePill("${index + 1}")
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(module.label, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            module.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(
+                        "上移",
+                        onClick = {
+                            haptics.light(com.olbyine.music.data.HapticArea.MENUS)
+                            viewModel.setDownloadFileNameModules(format.moveModule(modules, index, -1))
+                        },
+                        style = PillStyle.OUTLINED,
+                        enabled = index > 0,
+                        height = 32.dp,
+                        horizontalPadding = 12.dp,
+                    )
+                    PillButton(
+                        "下移",
+                        onClick = {
+                            haptics.light(com.olbyine.music.data.HapticArea.MENUS)
+                            viewModel.setDownloadFileNameModules(format.moveModule(modules, index, 1))
+                        },
+                        style = PillStyle.OUTLINED,
+                        enabled = index < modules.lastIndex,
+                        height = 32.dp,
+                        horizontalPadding = 12.dp,
+                    )
+                    PillButton(
+                        "移除",
+                        onClick = {
+                            haptics.light(com.olbyine.music.data.HapticArea.MENUS)
+                            viewModel.setDownloadFileNameModules(format.removeModule(modules, id))
+                        },
+                        style = PillStyle.OUTLINED,
+                        enabled = modules.size > 1,
+                        height = 32.dp,
+                        horizontalPadding = 12.dp,
+                    )
+                }
+            }
+        }
+        val remaining = format.MODULES.filter { it.id !in modules }
+        if (remaining.isNotEmpty()) {
+            GroupDivider()
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("添加模块", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    remaining.forEach { module ->
+                        SourceChip(module.label, selected = false) {
+                            haptics.light(com.olbyine.music.data.HapticArea.MENUS)
+                            viewModel.setDownloadFileNameModules(format.addModule(modules, module.id))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SettingsGroup("模块分隔符") {
+        ChoiceRow(
+            Icons.AutoMirrored.Rounded.ShortText,
+            "分隔符",
+            "相邻两个非空模块之间统一使用这一种分隔符；字段为空时自动跳过该模块，不会留下连续分隔符",
+            format.SEPARATORS,
+            separator,
+            viewModel::setDownloadFileNameSeparator,
+        )
+    }
+    SettingsGroup("恢复默认") {
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("恢复「歌曲名-歌手」", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "同时把分隔符恢复为短横线「-」",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            PillButton(
+                "恢复默认",
+                onClick = {
+                    haptics.light(com.olbyine.music.data.HapticArea.MENUS)
+                    viewModel.resetDownloadFileNameFormat()
+                },
+                style = PillStyle.OUTLINED,
+                height = 36.dp,
+            )
+        }
+    }
+    Note("年份 / 曲号：只有曲目或下载源提供对应字段时才会出现在文件名里；网易云搜索歌曲和酷我内置搜索曲目目前拿不到这两个字段，会自动跳过，不写入假数据。预览里的年份 / 曲号等只是演示样例，不代表歌曲真实信息；播放页里带年份 / 曲号的本地曲目下载时可正常使用。")
+    Note("多位歌手在文件名里统一用顿号「、」连接；下载写入音频的歌手标签也按同一规则整理，单个歌手不变。")
+    Note("同名文件已存在时自动追加 (1)、(2)…，不会覆盖旧文件；修改格式只影响之后的下载，不会重命名旧文件。")
+}
+
+@Composable
+private fun OnlineSettingsPage(
+    state: MainUiState,
+    viewModel: MainViewModel,
+    onExternalLyrics: () -> Unit,
+    onNeteaseLogin: () -> Unit,
+    onOpen: (SettingsPage) -> Unit,
+) {
     val settings = state.settings
     val netease by viewModel.neteaseState.collectAsState()
     val apple by viewModel.appleMusicSettings.collectAsState()
@@ -1334,7 +1498,7 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
         ChoiceRow(
             Icons.Rounded.HighQuality,
             "Wi-Fi 音质",
-            "连 Wi-Fi 播放时使用；高于曲目可用码率会自动降级；无损与 Hi-Res 需要自定义源支持，内置直链最高 320k",
+            "连 Wi-Fi 播放时使用；无损 / Hi-Res / 全景声 / 母带需要自定义源声明对应档位，不支持时自动逐档降级，内置直链最高 320k",
             com.olbyine.music.data.KuwoClient.QUALITIES,
             settings.kuwoQualityWifi,
             viewModel::setKuwoQualityWifi,
@@ -1353,7 +1517,8 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
         GroupDivider()
         Text(
             "内置搜索、榜单与歌单走酷我接口；导入洛雪自定义源后，播放地址会优先交给脚本获取，" +
-                "脚本失败才回退到内置直链。选无损 / Hi-Res 时只有脚本声明了对应档位才会真的取到 flac。",
+                "脚本失败才回退到内置直链。音质从母带（master）到 128k 按档降级：脚本声明了 hires / atmos / atmos_plus / master " +
+                "中的哪档就取哪档，没声明则降到下一档可用的最高音质。",
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1367,6 +1532,15 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
             NeteaseClient.QUALITIES,
             settings.neteaseDownloadQuality,
             viewModel::setNeteaseDownloadQuality,
+        )
+        GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.HighQuality,
+            "洛雪下载音质",
+            "洛雪 / 酷我曲目下载时默认选中这一档；母带 / 全景声 / Hi-Res 需要自定义源声明，不支持时自动逐档降级",
+            com.olbyine.music.data.KuwoClient.QUALITIES,
+            settings.lxDownloadQuality,
+            viewModel::setLxDownloadQuality,
         )
         GroupDivider()
         SettingSwitch(
@@ -1408,6 +1582,12 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
                 )
             }
         }
+        GroupDivider()
+        LinkRow(
+            Icons.AutoMirrored.Rounded.ShortText,
+            "下载文件名格式",
+            "当前：${com.olbyine.music.data.DownloadFileNameFormat.summary(settings.downloadFileNameModules, settings.downloadFileNameSeparator)}（点击自定义模块与分隔符）",
+        ) { onOpen(SettingsPage.DOWNLOAD_FILENAME) }
         GroupDivider()
         val folderContext = LocalContext.current
         var pathDialog by remember { mutableStateOf(false) }
@@ -1453,9 +1633,13 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
                     Text(path, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "只下载音频时：文件以「歌手 - 歌名」命名，直接放在上面的目录，系统音乐库能扫到。\n\n" +
+                        "只下载音频时：文件按「下载文件名格式」命名（当前示例：${com.olbyine.music.data.DownloadFileNameFormat.buildBaseName(
+                            com.olbyine.music.data.DownloadFileNameFormat.SAMPLE_FIELDS,
+                            settings.downloadFileNameModules,
+                            settings.downloadFileNameSeparator,
+                        )}.flac 的主文件名），直接放在上面的目录，系统音乐库能扫到。\n\n" +
                             "开启「同时保存歌词」或「同时保存封面」后：会为每首歌新建一个子文件夹，" +
-                            "文件夹名、音频、封面（.jpg）、歌词（.lrc）统一都用「歌手 - 歌名」命名，方便整包拷走。",
+                            "文件夹名、音频、封面（.jpg）、歌词（.lrc）统一都用这个主文件名命名，方便整包拷走。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1704,6 +1888,7 @@ private fun glassColorsOf(page: SettingsPage): List<Color> = when (page) {
     SettingsPage.LIBRARY -> GlassIconColors.orange
     SettingsPage.ONLINE -> GlassIconColors.blue
     SettingsPage.DOWNLOADS -> GlassIconColors.teal
+    SettingsPage.DOWNLOAD_FILENAME -> GlassIconColors.teal
     SettingsPage.BACKUP -> GlassIconColors.indigo
     SettingsPage.HAPTICS -> GlassIconColors.red
     SettingsPage.DIAGNOSTICS -> GlassIconColors.teal

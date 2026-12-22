@@ -92,6 +92,7 @@ import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -274,6 +275,7 @@ private class TrackCallbacks(
     val onImportLyrics: (String?) -> Unit,
     val onSearchLyrics: (Track) -> Unit,
     val onMatchMetadata: (Track) -> Unit,
+    val onWriteFileTags: (Track) -> Unit,
     val onAddToPlaylist: (String, String) -> Unit,
     val onRemoveFromPlaylist: (String, String) -> Unit,
     val onReorderPlaylistTracks: (String, List<String>) -> Unit,
@@ -356,6 +358,7 @@ internal fun LibraryScreen(
     onReorderPlaylistTracks: (String, List<String>) -> Unit,
     onReorderPlaylists: (List<String>) -> Unit,
     onMatchMetadata: (Track) -> Unit,
+    onWriteFileTags: (Track) -> Unit,
     onImportNeteasePlaylist: () -> Unit,
     onAddStreamedPlaylist: (String) -> Unit,
     onExternalLyrics: () -> Unit,
@@ -553,6 +556,7 @@ internal fun LibraryScreen(
         onImportLyrics = onImportLyrics,
         onSearchLyrics = onSearchLyrics,
         onMatchMetadata = onMatchMetadata,
+        onWriteFileTags = onWriteFileTags,
         onAddToPlaylist = onAddToPlaylist,
         onRemoveFromPlaylist = onRemoveFromPlaylist,
         onReorderPlaylistTracks = onReorderPlaylistTracks,
@@ -2675,6 +2679,7 @@ private fun TrackActions(
         }
     }
     var editDialog by remember { mutableStateOf(false) }
+    var propertiesDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
     var removeFavoriteDialog by remember { mutableStateOf(false) }
     var removeFromPlaylistDialog by remember { mutableStateOf(false) }
@@ -2696,9 +2701,11 @@ private fun TrackActions(
             GlassMenuItem("添加到歌单", { menu = false; playlistDialog = true }, icon = Icons.AutoMirrored.Rounded.PlaylistAdd)
             MenuDivider()
             GlassMenuItem("编辑歌曲信息", { menu = false; editDialog = true }, icon = Icons.Rounded.Edit)
+            GlassMenuItem("属性信息", { menu = false; propertiesDialog = true }, icon = Icons.Rounded.Info)
             GlassMenuItem(if (track.hasLyrics) "替换本地歌词" else "导入本地歌词", { menu = false; callbacks.onImportLyrics(track.id) }, icon = Icons.Rounded.Lyrics)
             GlassMenuItem("在线匹配歌词", { menu = false; callbacks.onSearchLyrics(track) }, icon = Icons.Rounded.CloudDownload)
             GlassMenuItem("匹配封面与信息", { menu = false; callbacks.onMatchMetadata(track) }, icon = Icons.Rounded.Image)
+            GlassMenuItem("写入文件标签", { menu = false; callbacks.onWriteFileTags(track) }, icon = Icons.Rounded.Edit)
             if (activePlaylist != null) {
                 val position = activePlaylist.trackIds.indexOf(track.id)
                 MenuDivider()
@@ -2756,6 +2763,9 @@ private fun TrackActions(
         TrackEditDialog(track, onDismiss = { editDialog = false }) { title, artist, album ->
             callbacks.onEdit(track, title, artist, album); editDialog = false
         }
+    }
+    if (propertiesDialog) {
+        TrackPropertiesDialog(track, onDismiss = { propertiesDialog = false })
     }
     if (deleteDialog) {
         OlbyineDialog(

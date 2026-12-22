@@ -528,6 +528,7 @@ internal fun MetadataMatchSheet(
     state: MetadataMatchUiState,
     onSearch: (title: String, artist: String) -> Unit,
     onApply: (MetadataCandidate, cover: Boolean, text: Boolean, details: Boolean) -> Unit,
+    onWriteFile: (MetadataCandidate) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -606,7 +607,16 @@ internal fun MetadataMatchSheet(
                             }
                         }
                         Spacer(Modifier.width(8.dp))
-                        Badge(candidate.source.shortLabel(), color = candidate.source.tint(), filled = true)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Badge(candidate.source.shortLabel(), color = candidate.source.tint(), filled = true)
+                            Spacer(Modifier.height(6.dp))
+                            PillButton(
+                                "写入文件",
+                                { onWriteFile(candidate) },
+                                style = PillStyle.TONAL,
+                                height = 30.dp,
+                            )
+                        }
                     }
                 }
             }

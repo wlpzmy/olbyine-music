@@ -108,6 +108,8 @@ internal fun KuwoScreen(
     isPlaying: Boolean,
     onSearch: (String) -> Unit,
     onSearchPlaylists: (String) -> Unit,
+    onSearchLx: (String, String, String) -> Unit = { _, _, _ -> },
+    onOpenSearchCollection: (String, String, String, String, String, String?) -> Unit = { _, _, _, _, _, _ -> },
     onLoadHot: () -> Unit,
     onLoadMine: () -> Unit,
     onLoadExplore: () -> Unit,
@@ -201,6 +203,8 @@ internal fun KuwoScreen(
                 currentTrackId = currentTrackId,
                 onSearch = onSearch,
                 onSearchPlaylists = onSearchPlaylists,
+                onSearchLx = onSearchLx,
+                onOpenSearchCollection = onOpenSearchCollection,
                 onRecommendSort = onRecommendSort,
                 onOpenBoard = onOpenBoard,
                 onOpenPlaylist = onOpenPlaylist,
@@ -356,6 +360,8 @@ private fun KuwoTabs(
     currentTrackId: String?,
     onSearch: (String) -> Unit,
     onSearchPlaylists: (String) -> Unit,
+    onSearchLx: (String, String, String) -> Unit,
+    onOpenSearchCollection: (String, String, String, String, String, String?) -> Unit,
     onRecommendSort: (String) -> Unit,
     onOpenBoard: (String) -> Unit,
     onOpenPlaylist: (Long) -> Unit,
@@ -426,8 +432,8 @@ private fun KuwoTabs(
                     bottomPadding = bottomPadding,
                     currentTrackId = currentTrackId,
                     savedIds = savedIds,
-                    onSearch = onSearch,
-                    onSearchPlaylists = onSearchPlaylists,
+                    onSearchLx = onSearchLx,
+                    onOpenSearchCollection = onOpenSearchCollection,
                     onOpenPlaylist = onOpenPlaylist,
                     onPlay = onPlay,
                 )
@@ -723,25 +729,30 @@ private fun KuwoSearchTab(
     bottomPadding: Dp,
     currentTrackId: String?,
     savedIds: Set<Long>,
-    onSearch: (String) -> Unit,
-    onSearchPlaylists: (String) -> Unit,
+    onSearchLx: (String, String, String) -> Unit,
+    onOpenSearchCollection: (String, String, String, String, String, String?) -> Unit,
     onOpenPlaylist: (Long) -> Unit,
     onPlay: (List<KuwoSong>, Int, Boolean) -> Unit,
 ) {
+    val search = com.olbyine.music.data.LxPlatformSearch
     var draft by remember { mutableStateOf(state.query) }
-    var mode by remember { mutableStateOf(KuwoSearchMode.SONG) }
+    var platform by remember { mutableStateOf(state.searchPlatform) }
+    var type by remember { mutableStateOf(state.searchType) }
     val haptics = rememberHaptics()
     val searchContext = androidx.compose.ui.platform.LocalContext.current
     val history = remember(searchContext) { com.olbyine.music.data.SearchHistory(searchContext, "kuwo") }
     var recent by remember { mutableStateOf(history.load()) }
-    val submit: (String) -> Unit = { word ->
+    val runSearch: (String, String, String) -> Unit = { word, p, t ->
         val target = word.trim()
         if (target.isNotEmpty()) {
             recent = history.record(target)
             draft = target
-            if (mode == KuwoSearchMode.SONG) onSearch(target) else onSearchPlaylists(target)
+            onSearchLx(p, t, target)
         }
     }
+    val submit: (String) -> Unit = { word -> runSearch(word, platform, type) }
+    val hasResults = state.results.isNotEmpty() || state.searchArtists.isNotEmpty() ||
+        state.searchAlbums.isNotEmpty() || state.searchPlaylists.isNotEmpty()
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = bottomPadding + 24.dp),
@@ -755,9 +766,9 @@ private fun KuwoSearchTab(
                             draft,
                             {
                                 draft = it
-                                if (mode == KuwoSearchMode.SONG) onSearch(it) else onSearchPlaylists(it)
+                                onSearchLx(platform, type, it)
                             },
-                            if (mode == KuwoSearchMode.SONG) "搜索歌曲、歌手" else "搜索歌单",
+                            "搜索" + search.typeLabel(type) + "（" + search.platformLabel(platform) + "）",
                             Modifier.fillMaxWidth(),
                             onSubmit = { submit(draft) },
                         )
@@ -766,36 +777,32 @@ private fun KuwoSearchTab(
                     PillButton("搜索", { submit(draft) }, enabled = draft.isNotBlank(), height = 42.dp)
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    KuwoSearchMode.values().forEach { entry ->
-                        val selected = mode == entry
-                        Box(
-                            Modifier.clip(RoundedCornerShape(18.dp))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .14f)
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                )
-                                .clickable {
-                                    if (mode == entry) return@clickable
-                                    haptics.tab(com.olbyine.music.data.HapticArea.SWITCHES)
-                                    mode = entry
-                                    if (draft.isNotBlank()) {
-                                        if (entry == KuwoSearchMode.SONG) onSearch(draft) else onSearchPlaylists(draft)
-                                    }
-                                }
-                                .padding(horizontal = 16.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                entry.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(search.PLATFORMS, key = { "plat-${it.first}" }) { (key, label) ->
+                        val selected = platform == key
+                        SearchChip(label, selected) {
+                            if (platform == key) return@SearchChip
+                            haptics.tab(com.olbyine.music.data.HapticArea.SWITCHES)
+                            platform = key
+                            runSearch(draft, key, type)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(search.TYPES, key = { "type-${it.first}" }) { (key, label) ->
+                        val selected = type == key
+                        SearchChip(label, selected) {
+                            if (type == key) return@SearchChip
+                            haptics.tab(com.olbyine.music.data.HapticArea.SWITCHES)
+                            type = key
+                            runSearch(draft, platform, key)
                         }
                     }
                 }
             }
         }
-        if (state.query.isBlank() && state.results.isEmpty() && recent.isNotEmpty()) {
+        if (state.query.isBlank() && !hasResults && recent.isNotEmpty()) {
             item(key = "recent") {
                 Column(Modifier.padding(top = 14.dp)) {
                     Row(
@@ -830,7 +837,7 @@ private fun KuwoSearchTab(
                 }
             }
         }
-        if (state.hot.isNotEmpty() && state.query.isBlank() && state.results.isEmpty()) {
+        if (state.hot.isNotEmpty() && state.query.isBlank() && !hasResults) {
             item(key = "hot") {
                 Column(Modifier.padding(top = 14.dp)) {
                     Overline("热门搜索", Modifier.padding(start = 6.dp, bottom = 8.dp))
@@ -861,22 +868,125 @@ private fun KuwoSearchTab(
                 )
             }
         }
-        if (state.searching || state.searchingPlaylists) {
+        if (state.searching) {
             item(key = "loading") {
                 Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() }
             }
         }
-        if (mode == KuwoSearchMode.PLAYLIST) {
-            items(state.playlists, key = { "pl-${it.id}" }) { playlist ->
-                KuwoPlaylistRow(playlist) { onOpenPlaylist(playlist.id) }
+        when (type) {
+            search.TYPE_PLAYLIST -> {
+                items(state.searchPlaylists, key = { "pl-${it.platform}-${it.id}" }) { playlist ->
+                    LxSearchResultRow(
+                        coverUrl = playlist.coverUrl,
+                        title = playlist.name,
+                        subtitle = listOfNotNull(
+                            playlist.creator.takeIf { it.isNotBlank() },
+                            "${playlist.songCount} 首",
+                            playlist.playCount.takeIf { it > 0L }?.let { "播放 ${formatCount(it)}" },
+                        ).joinToString(" · "),
+                    ) {
+                        if (playlist.platform == search.KW) onOpenPlaylist(playlist.id.toLongOrNull() ?: 0L)
+                        else onOpenSearchCollection(playlist.platform, search.TYPE_PLAYLIST, playlist.id, playlist.name, "", playlist.coverUrl)
+                    }
+                }
             }
-        } else {
-            itemsIndexed(state.results, key = { _, song -> song.id }) { index, song ->
-                KuwoSongRow(
-                    song = song,
-                    current = currentTrackId == song.mediaId,
-                    savedIds = savedIds,
-                    onClick = { onPlay(state.results, index, false) },
+            search.TYPE_ARTIST -> {
+                items(state.searchArtists, key = { "ar-${it.platform}-${it.id}" }) { artist ->
+                    LxSearchResultRow(
+                        coverUrl = artist.coverUrl,
+                        title = artist.name,
+                        subtitle = listOfNotNull(
+                            listOfNotNull(
+                                artist.songCount.takeIf { it > 0 }?.let { "${it} 首" },
+                                artist.albumCount.takeIf { it > 0 }?.let { "${it} 张专辑" },
+                            ).joinToString(" · ").takeIf { it.isNotBlank() },
+                            artist.description.takeIf { it.isNotBlank() },
+                        ).joinToString(" · "),
+                        round = true,
+                    ) {
+                        onOpenSearchCollection(artist.platform, search.TYPE_ARTIST, artist.id, artist.name, "", artist.coverUrl)
+                    }
+                }
+            }
+            search.TYPE_ALBUM -> {
+                items(state.searchAlbums, key = { "al-${it.platform}-${it.id}" }) { album ->
+                    LxSearchResultRow(
+                        coverUrl = album.coverUrl,
+                        title = album.name,
+                        subtitle = listOfNotNull(
+                            album.artist.takeIf { it.isNotBlank() },
+                            album.songCount.takeIf { it > 0 }?.let { "${it} 首" },
+                            album.date.takeIf { it.isNotBlank() },
+                        ).joinToString(" · "),
+                    ) {
+                        onOpenSearchCollection(album.platform, search.TYPE_ALBUM, album.id, album.name, album.artist, album.coverUrl)
+                    }
+                }
+            }
+            else -> {
+                itemsIndexed(state.results, key = { _, song -> "sr-${song.mediaId}-${song.id}" }) { index, song ->
+                    KuwoSongRow(
+                        song = song,
+                        current = currentTrackId == song.mediaId,
+                        savedIds = savedIds,
+                        onClick = { onPlay(state.results, index, false) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(18.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .14f)
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun LxSearchResultRow(
+    coverUrl: String?,
+    title: String,
+    subtitle: String,
+    round: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(vertical = 1.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UrlImage(
+            coverUrl,
+            Modifier.size(56.dp).clip(RoundedCornerShape(if (round) 28.dp else 10.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1487,6 +1597,17 @@ private fun KuwoSongRow(
         )
         val actions = LocalTrackActions.current
         val lxToggle = LocalLxFavoriteToggle.current
+        val lxDownload = LocalLxSongDownload.current
+        if (lxDownload != null && song.isMatched && song.source != "tx" && song.source != "kg") {
+            GhostIconButton(
+                Icons.Rounded.FileDownload,
+                "下载",
+                { lxDownload(song) },
+                size = 36.dp,
+                iconSize = 18.dp,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (actions != null && song.isMatched) {
             val track = remember(song) { song.toTrack() }
             GhostIconButton(

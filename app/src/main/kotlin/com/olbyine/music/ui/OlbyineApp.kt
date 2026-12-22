@@ -147,6 +147,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import com.olbyine.music.AppDestination
+import com.olbyine.music.FileTagAuthorizationKind
 import com.olbyine.music.MainUiState
 import com.olbyine.music.MainViewModel
 import com.olbyine.music.data.LyricsDocument
@@ -233,6 +234,15 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
         ActivityResultContracts.OpenDocumentTree(),
         viewModel::addScanFolder,
     )
+    val fileTagMediaPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> viewModel.onFileTagMediaReadPermissionResult(granted) }
+    val fileTagWritePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result -> viewModel.onFileTagWriteRequestResult(result.resultCode == Activity.RESULT_OK) }
+    val fileTagTreePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri -> viewModel.onFileTagWriteTreeResult(uri) }
     val lyricPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -338,6 +348,33 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
     val pager = rememberSpringValue(pageTarget)
     val playerBackdrop = rememberBackdropSource()
     val metadataMatch by viewModel.metadataMatch.collectAsState()
+    val fileTagWrite by viewModel.fileTagWrite.collectAsState()
+    val fileTagAuthRequest = fileTagWrite.authorizationRequest
+    LaunchedEffect(fileTagAuthRequest?.id) {
+        val request = fileTagAuthRequest ?: return@LaunchedEffect
+        if (!viewModel.onFileTagAuthorizationLaunchStarted(request.id)) return@LaunchedEffect
+        try {
+            when (request.kind) {
+                FileTagAuthorizationKind.MEDIA_READ_PERMISSION -> {
+                    val permission = request.permission ?: run {
+                        viewModel.onFileTagAuthorizationLaunchFailed()
+                        return@LaunchedEffect
+                    }
+                    fileTagMediaPermission.launch(permission)
+                }
+                FileTagAuthorizationKind.MEDIASTORE_WRITE -> {
+                    val sender = request.intentSender ?: run {
+                        viewModel.onFileTagAuthorizationLaunchFailed()
+                        return@LaunchedEffect
+                    }
+                    fileTagWritePermission.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build())
+                }
+                FileTagAuthorizationKind.SAF_TREE -> fileTagTreePicker.launch(request.initialTreeUri)
+            }
+        } catch (_: Throwable) {
+            viewModel.onFileTagAuthorizationLaunchFailed()
+        }
+    }
     val metadataRevision by viewModel.metadataRevision.collectAsState()
     val playlistImport by viewModel.playlistImport.collectAsState()
     val basePopups = rememberGlassPopupHostState()
@@ -360,6 +397,8 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
     val neteaseDownloads by viewModel.neteaseDownloads.collectAsState()
     val kuwoState by viewModel.kuwoState.collectAsState()
     var downloadTarget by remember { mutableStateOf<com.olbyine.music.data.NeteaseSong?>(null) }
+    var lxDownloadTrack by remember { mutableStateOf<com.olbyine.music.data.Track?>(null) }
+    var lxDownloadSong by remember { mutableStateOf<com.olbyine.music.data.KuwoSong?>(null) }
     var scRevealUser by remember { mutableStateOf<com.olbyine.music.data.ScUser?>(null) }
     var playlistPickerFor by remember { mutableStateOf<Track?>(null) }
     val neteaseLike = remember(neteaseState.liked, viewModel) {
@@ -998,7 +1037,11 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                 val level = playerState.settings.neteaseDownloadQuality
                                 viewModel.downloadNeteaseSongs(songs, level)
                             },
-                            LocalDownloadTrack provides { track -> downloadTarget = neteaseSongOf(track) },
+                            LocalDownloadTrack provides { track ->
+                                if (track.id.startsWith("kw:") || track.uri.contains("lx=1")) lxDownloadTrack = track
+                                else downloadTarget = neteaseSongOf(track)
+                            },
+                            LocalLxSongDownload provides { song -> lxDownloadSong = song },
                             LocalNeteaseDownloads provides neteaseDownloads,
                             LocalSearchSoundCloud provides searchSoundCloud,
                             LocalNcmPush provides pushNcm,
@@ -1025,6 +1068,8 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                     isPlaying = state.playback.isPlaying,
                                     onSearch = viewModel::searchKuwo,
                                     onSearchPlaylists = viewModel::searchKuwoPlaylists,
+                                    onSearchLx = { platform, type, query -> viewModel.searchLx(platform, type, query) },
+                                    onOpenSearchCollection = { platform, type, id, name, artist, cover -> viewModel.openLxSearchCollection(platform, type, id, name, artist, cover) },
                                     onLoadHot = viewModel::loadKuwoHot,
                                     onLoadMine = viewModel::loadLxPlaylists,
                                     onLoadExplore = viewModel::loadKuwoExplore,
@@ -1134,6 +1179,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                             onReorderPlaylistTracks = viewModel::reorderPlaylistTracks,
                             onReorderPlaylists = viewModel::reorderPlaylists,
                             onMatchMetadata = { track -> viewModel.matchMetadata(track) },
+                            onWriteFileTags = { track -> viewModel.openFileTagWrite(track) },
                             onImportNeteasePlaylist = viewModel::openPlaylistImport,
                             onAddStreamedPlaylist = viewModel::openStreamedPlaylistPicker,
                             onExternalLyrics = openListening,
@@ -1228,7 +1274,11 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     ncmStack.clear()
                     searchSoundCloud(query)
                 },
-                LocalDownloadTrack provides { track -> downloadTarget = neteaseSongOf(track) },
+                LocalDownloadTrack provides { track ->
+                    if (track.id.startsWith("kw:") || track.uri.contains("lx=1")) lxDownloadTrack = track
+                    else downloadTarget = neteaseSongOf(track)
+                },
+                LocalLxSongDownload provides { song -> lxDownloadSong = song },
                 LocalNeteaseDownloads provides neteaseDownloads,
                 LocalCollectionResume provides { key -> collectionResume[key] },
                 LocalResumeCollection provides { key, songs -> runPlaybackAction { viewModel.resumeNeteaseCollection(key, songs) } },
@@ -1581,6 +1631,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                             onSearchLyrics = { source -> viewModel.searchOnlineLyrics(state.currentTrack, source) },
                             onImportLyrics = { openLyricsPicker(state.currentTrack?.id) },
                             onMatchMetadata = { viewModel.matchMetadata(state.currentTrack) },
+                            onWriteFileTags = { track -> viewModel.openFileTagWrite(track) },
                             onPlayQueueIndex = viewModel::playQueueIndex,
                             onOpenLibrary = { viewModel.navigateTo(AppDestination.LIBRARY) },
                             onRevealInLibrary = { state.currentTrack?.let(viewModel::revealInLibrary) },
@@ -2044,6 +2095,34 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             },
         )
     }
+    lxDownloadTrack?.let { track ->
+        LxDownloadDialog(
+            title = track.title,
+            subtitle = listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · "),
+            defaultLevel = state.settings.lxDownloadQuality,
+            saveLyrics = state.settings.neteaseDownloadLyrics,
+            onDismiss = { lxDownloadTrack = null },
+            onPick = { level ->
+                lxDownloadTrack = null
+                viewModel.setLxDownloadQuality(level)
+                viewModel.downloadLxTrack(track, level)
+            },
+        )
+    }
+    lxDownloadSong?.let { song ->
+        LxDownloadDialog(
+            title = song.title,
+            subtitle = listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
+            defaultLevel = state.settings.lxDownloadQuality,
+            saveLyrics = state.settings.neteaseDownloadLyrics,
+            onDismiss = { lxDownloadSong = null },
+            onPick = { level ->
+                lxDownloadSong = null
+                viewModel.setLxDownloadQuality(level)
+                viewModel.downloadLxSong(song, level)
+            },
+        )
+    }
     val duplicateDownloads by viewModel.duplicateDownloads.collectAsState()
     duplicateDownloads.firstOrNull()?.let { prompt ->
         androidx.compose.runtime.key(prompt) {
@@ -2128,6 +2207,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                 viewModel.matchMetadata(state.tracks.firstOrNull { it.id == metadataMatch.trackId }, title, artist)
             },
             onApply = viewModel::applyMetadata,
+            onWriteFile = viewModel::writeMetadataCandidateToFile,
             onDismiss = viewModel::dismissMetadataMatch,
         )
     }
@@ -2136,10 +2216,19 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             state = state.onlineLyrics,
             trackTitle = state.tracks.firstOrNull { it.id == state.onlineLyrics.trackId }?.title,
             onSelect = viewModel::applyOnlineLyrics,
+            onWriteFile = viewModel::writeLyricsCandidateToFile,
             onSourceChange = viewModel::selectOnlineLyricsSource,
             onQueryChange = viewModel::updateOnlineLyricsQuery,
             onRetry = viewModel::retryOnlineLyrics,
             onDismiss = viewModel::dismissOnlineLyricsCandidates,
+        )
+    }
+    if (fileTagWrite.visible) {
+        FileTagWriteSheet(
+            state = fileTagWrite,
+            onOverwrite = viewModel::setFileTagWriteOverwrite,
+            onConfirm = viewModel::confirmFileTagWrite,
+            onDismiss = viewModel::dismissFileTagWrite,
         )
     }
 }

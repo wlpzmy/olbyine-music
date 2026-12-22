@@ -179,9 +179,26 @@ class SettingsRepository(context: Context) {
 
     fun setDownloadAskDuplicates(value: Boolean) = update { it.copy(downloadAskDuplicates = value) }
 
+    fun setDownloadFileNameModules(value: List<String>) = update {
+        it.copy(downloadFileNameModules = DownloadFileNameFormat.normalizeModules(value))
+    }
+
+    fun setDownloadFileNameSeparator(value: String) = update {
+        it.copy(downloadFileNameSeparator = DownloadFileNameFormat.normalizeSeparator(value))
+    }
+
+    fun resetDownloadFileNameFormat() = update {
+        it.copy(
+            downloadFileNameModules = DownloadFileNameFormat.DEFAULT_MODULES,
+            downloadFileNameSeparator = DownloadFileNameFormat.DEFAULT_SEPARATOR,
+        )
+    }
+
     fun setKuwoQualityWifi(value: String) = update { it.copy(kuwoQualityWifi = value) }
 
     fun setKuwoQualityMobile(value: String) = update { it.copy(kuwoQualityMobile = value) }
+
+    fun setLxDownloadQuality(value: String) = update { it.copy(lxDownloadQuality = value) }
 
     fun setOpenPlayerOnPlay(value: Boolean) = update { it.copy(openPlayerOnPlay = value) }
 
@@ -302,8 +319,11 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_NETEASE_DOWNLOAD_COVER, next.neteaseDownloadCover)
             .putBoolean(KEY_DOWNLOAD_SKIP_DUPLICATES, next.downloadSkipDuplicates)
             .putBoolean(KEY_DOWNLOAD_ASK_DUPLICATES, next.downloadAskDuplicates)
+            .putString(KEY_DOWNLOAD_FILE_NAME_MODULES, DownloadFileNameFormat.encodeModules(next.downloadFileNameModules))
+            .putString(KEY_DOWNLOAD_FILE_NAME_SEPARATOR, next.downloadFileNameSeparator)
             .putString(KEY_KUWO_QUALITY_WIFI, next.kuwoQualityWifi)
             .putString(KEY_KUWO_QUALITY_MOBILE, next.kuwoQualityMobile)
+            .putString(KEY_LX_DOWNLOAD_QUALITY, next.lxDownloadQuality)
             .putBoolean(KEY_OPEN_PLAYER_ON_PLAY, next.openPlayerOnPlay)
             .putBoolean(KEY_AUTO_UPDATE, next.autoUpdateCheck)
             .putString(KEY_NETEASE_QUALITY_WIFI, next.neteaseQualityWifi)
@@ -439,8 +459,11 @@ class SettingsRepository(context: Context) {
             neteaseDownloadCover = b(KEY_NETEASE_DOWNLOAD_COVER, false),
             downloadSkipDuplicates = b(KEY_DOWNLOAD_SKIP_DUPLICATES, false),
             downloadAskDuplicates = b(KEY_DOWNLOAD_ASK_DUPLICATES, true),
-            kuwoQualityWifi = s(KEY_KUWO_QUALITY_WIFI, null) ?: s(KEY_KUWO_QUALITY, "320k") ?: "320k",
-            kuwoQualityMobile = s(KEY_KUWO_QUALITY_MOBILE, null) ?: s(KEY_KUWO_QUALITY_WIFI, null) ?: "320k",
+            downloadFileNameModules = DownloadFileNameFormat.decodeModules(s(KEY_DOWNLOAD_FILE_NAME_MODULES, null)),
+            downloadFileNameSeparator = DownloadFileNameFormat.normalizeSeparator(s(KEY_DOWNLOAD_FILE_NAME_SEPARATOR, null)),
+            kuwoQualityWifi = s(KEY_KUWO_QUALITY_WIFI, null) ?: s(KEY_KUWO_QUALITY, "master") ?: "master",
+            kuwoQualityMobile = s(KEY_KUWO_QUALITY_MOBILE, null) ?: s(KEY_KUWO_QUALITY_WIFI, null) ?: "master",
+            lxDownloadQuality = s(KEY_LX_DOWNLOAD_QUALITY, null) ?: "master",
             openPlayerOnPlay = b(KEY_OPEN_PLAYER_ON_PLAY, true),
             autoUpdateCheck = b(KEY_AUTO_UPDATE, true),
             neteaseQualityWifi = s(KEY_NETEASE_QUALITY_WIFI, null) ?: s(KEY_NETEASE_QUALITY, null) ?: "exhigh",
@@ -488,9 +511,12 @@ class SettingsRepository(context: Context) {
         const val KEY_NETEASE_DOWNLOAD_COVER = "netease_download_cover"
         const val KEY_DOWNLOAD_SKIP_DUPLICATES = "download_skip_duplicates"
         const val KEY_DOWNLOAD_ASK_DUPLICATES = "download_ask_duplicates"
+        const val KEY_DOWNLOAD_FILE_NAME_MODULES = "download_file_name_modules"
+        const val KEY_DOWNLOAD_FILE_NAME_SEPARATOR = "download_file_name_separator"
         const val KEY_KUWO_QUALITY = "kuwo_quality"
         const val KEY_KUWO_QUALITY_WIFI = "kuwo_quality_wifi"
         const val KEY_KUWO_QUALITY_MOBILE = "kuwo_quality_mobile"
+        const val KEY_LX_DOWNLOAD_QUALITY = "lx_download_quality"
         const val KEY_OPEN_PLAYER_ON_PLAY = "open_player_on_play"
         const val KEY_AUTO_UPDATE = "auto_update_check"
         const val KEY_NETEASE_QUALITY = "netease_quality"

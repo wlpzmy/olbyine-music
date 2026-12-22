@@ -1,5 +1,7 @@
 # Olbyine
 
+> 魔改版说明（分支分工、魔改功能、安装与跟版流程）见 [《魔改版说明.md》](魔改版说明.md)。
+
 [![最新版本](https://img.shields.io/github/v/release/Huliang2597/olbyine-music?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&sort=semver&color=5B47FF)](https://github.com/Huliang2597/olbyine-music/releases/latest)
 [![发布日期](https://img.shields.io/github/release-date/Huliang2597/olbyine-music?label=%E5%8F%91%E5%B8%83%E6%97%A5%E6%9C%9F)](https://github.com/Huliang2597/olbyine-music/releases)
 [![下载量](https://img.shields.io/github/downloads/Huliang2597/olbyine-music/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/Huliang2597/olbyine-music/releases)
@@ -35,7 +37,7 @@ Android 10+ · arm64-v8a / armeabi-v7a · AGPL-3.0
 ### 在线音源
 
 - **网易云音乐**：登录后可使用我的音乐、每日推荐、排行榜、搜索、歌单 / 专辑 / 艺人页、评论、MV、播客、私信，听歌记录同步回账号
-- **洛雪音乐（LX Music）**：搜索、推荐歌单、排行榜、我的歌单四个分页；支持 `.lxmc` 歌单导入导出、手动新建歌单、自定义源脚本；音质 128k / 192k / 320k / FLAC / FLAC 24bit（无损依赖自定义源）
+- **洛雪音乐（LX Music）**：搜索、推荐歌单、排行榜、我的歌单四个分页；支持 `.lxmc` 歌单导入导出、手动新建歌单、自定义源脚本；音质 128k / 192k / 320k / FLAC / FLAC 24bit / Hi-Res / 杜比全景声 / 母带（无损及以上依赖自定义源声明对应档位，按 母带 → 全景声+ → 全景声 → Hi-Res → FLAC24bit → FLAC → 320k → 192k → 128k 自动降级，默认请求母带）
 - **SoundCloud**：发现、搜索、动态、私信、喜欢、转发、关注、加入歌单
 - **Navidrome / Subsonic**：浏览专辑、艺人、歌单与收藏，在线播放并记录播放次数
 - **WebDAV / NAS**：Alist、群晖、Nextcloud、坚果云等，可在线播放或导入音乐库
@@ -45,6 +47,7 @@ Android 10+ · arm64-v8a / armeabi-v7a · AGPL-3.0
 ### 下载
 
 - 网易云歌曲一键下载，带进度通知
+- 洛雪（酷我）与洛雪歌单里的网易云曲目同样支持下载，默认请求母带，自定义源不支持时逐档降级，内置直链最高 320k
 - 自动写入标题、艺术家、专辑等标签，内嵌封面
 - 歌词保存在音频同目录，文件名与音频一致
 - 文件统一存放在 `Download/Olbyine`

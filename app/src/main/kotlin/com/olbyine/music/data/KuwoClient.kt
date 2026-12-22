@@ -21,14 +21,26 @@ data class KuwoSong(
     val original: LxEntry? = null,
     val matchFailure: String = "",
     val source: String = "kw",
+    /** QQ 的 songmid / 酷狗的 hash；酷我、网易云为空 */
+    val code: String = "",
 ) {
     val isMatched: Boolean get() = id > 0L
-    val mediaId: String get() = if (source == "wy") "ncm:$id" else trackId(id)
+    val mediaId: String get() = when (source) {
+        "wy" -> "ncm:$id"
+        "tx" -> "lxtx:$code"
+        "kg" -> "lxkg:$code"
+        else -> trackId(id)
+    }
     val storageId: Long get() = if (source == "wy") -id else id
 
     fun toTrack(): Track = Track(
         id = mediaId,
-        uri = if (source == "wy") "ncm://song/$id?lx=1" else "kw://song/$id",
+        uri = when (source) {
+            "wy" -> "ncm://song/$id?lx=1"
+            "tx" -> "lxtx://$code"
+            "kg" -> "lxkg://$code"
+            else -> "kw://song/$id"
+        },
         title = title.ifBlank { "未知歌曲" },
         artist = artist.ifBlank { "未知艺术家" },
         album = album.ifBlank { "未知专辑" },
@@ -548,22 +560,65 @@ class KuwoClient(private val context: Context) {
             "128k" to "标准（128k）",
             "192k" to "较高（192k）",
             "320k" to "极高（320k）",
-            "flac" to "无损（flac）",
+            "flac" to "无损（FLAC）",
             "flac24bit" to "Hi-Res（flac24bit）",
+            "hires" to "Hi-Res 臻品（hires）",
+            "atmos" to "杜比全景声（atmos）",
+            "atmos_plus" to "杜比全景声+（atmos_plus）",
+            "master" to "母带（master）",
         )
 
-        /** 内置直链只提供 mp3，无损必须走自定义源；这里把高音质映射回可用的 mp3 档位。 */
-        fun builtinQuality(quality: String): String = when (quality) {
-            "flac", "flac24bit" -> "320k"
-            else -> quality
+        /** 高→低的音质档位，与洛雪自定义源 qualitys 字段一致。 */
+        val QUALITY_ORDER = listOf("master", "atmos_plus", "atmos", "hires", "flac24bit", "flac", "320k", "192k", "128k")
+
+        fun normalizeQuality(quality: String): String = when (val lower = quality.trim().lowercase()) {
+            "flac24bit", "flac_24bit", "flac24", "flac 24bit" -> "flac24bit"
+            "hires", "hi_res", "hi-res", "hi res" -> "hires"
+            "atmos_plus", "atmosplus", "atmos+" -> "atmos_plus"
+            "母带" -> "master"
+            "全景声" -> "atmos"
+            "无损" -> "flac"
+            else -> lower
+        }
+
+        fun qualityLabel(level: String): String =
+            QUALITIES.firstOrNull { it.first == normalizeQuality(level) }?.second ?: level
+
+        fun qualityShortLabel(level: String): String = when (normalizeQuality(level)) {
+            "master" -> "母带"
+            "atmos_plus" -> "全景声+"
+            "atmos" -> "全景声"
+            "hires" -> "Hi-Res"
+            "flac24bit" -> "Hi-Res"
+            "flac" -> "无损"
+            "320k" -> "320k"
+            "192k" -> "192k"
+            "128k" -> "128k"
+            else -> qualityLabel(level)
+        }
+
+        /** 内置直链只提供 mp3，无损及以上必须走自定义源；这里把高音质映射回可用的 mp3 档位。 */
+        fun builtinQuality(quality: String): String = when (normalizeQuality(quality)) {
+            "flac", "flac24bit", "hires", "atmos", "atmos_plus", "master" -> "320k"
+            else -> normalizeQuality(quality)
         }
 
         /** 自定义源声明音质后的降级链：请求档 → 更低档，避免脚本只支持部分档位时报错。 */
         fun resolveQuality(requested: String, available: List<String>): String? {
-            val order = listOf("flac24bit", "flac", "320k", "192k", "128k")
-            val start = order.indexOf(requested).let { if (it < 0) order.lastIndex else it }
-            return order.drop(start).firstOrNull { available.contains(it) }
-                ?: order.firstOrNull { available.contains(it) }
+            val declared = available.map(::normalizeQuality).toSet()
+            if (declared.isEmpty()) return null
+            val start = QUALITY_ORDER.indexOf(normalizeQuality(requested)).let { if (it < 0) QUALITY_ORDER.lastIndex else it }
+            return QUALITY_ORDER.drop(start).firstOrNull { it in declared }
+                ?: QUALITY_ORDER.firstOrNull { it in declared }
+        }
+
+        /** 选定档位后，脚本还声明了的更低档位依次排成降级链（取到有效地址为止）。 */
+        fun fallbackChain(resolved: String, available: List<String>): List<String> {
+            val declared = available.map(::normalizeQuality).toSet()
+            val current = normalizeQuality(resolved)
+            val start = QUALITY_ORDER.indexOf(current)
+            if (start < 0) return listOf(current)
+            return QUALITY_ORDER.drop(start).filter { it in declared }.ifEmpty { listOf(current) }
         }
     }
 }

@@ -59,12 +59,26 @@ internal val LocalNeteaseQuality = staticCompositionLocalOf<Pair<String, (String
 
 internal val LocalKuwoQuality = staticCompositionLocalOf<Pair<String, (String) -> Unit>?> { null }
 
-internal fun kuwoQualityBadge(level: String): String = when (level) {
+internal fun kuwoQualityBadge(level: String): String = when (com.olbyine.music.data.KuwoClient.normalizeQuality(level)) {
+    "master" -> "母带"
+    "atmos_plus" -> "全景声+"
+    "atmos" -> "全景声"
+    "hires" -> "Hi-Res"
     "flac24bit" -> "Hi-Res"
     "flac" -> "无损"
     "320k" -> "320k"
     "192k" -> "192k"
     else -> "128k"
+}
+
+/** 网易云与洛雪的音质档位名不同，下载记录里两种都会出现，按档位名自动挑选对应的徽章。 */
+internal fun downloadQualityBadge(level: String): String {
+    val normalized = com.olbyine.music.data.KuwoClient.normalizeQuality(level)
+    return if (normalized in setOf("master", "atmos_plus", "atmos", "hires", "flac24bit", "flac", "320k", "192k", "128k")) {
+        kuwoQualityBadge(normalized)
+    } else {
+        NeteaseClient.qualityBadge(level)
+    }
 }
 
 @Composable
@@ -122,7 +136,7 @@ internal fun QualityBadge(track: Track, shine: Modifier, extras: AudioInfoExtras
 @Composable
 private fun KuwoQualityMenu(current: String, onPick: (String) -> Unit) {
     Text(
-        "无损 / Hi-Res 需要自定义源支持，内置直链最高 320k",
+        "无损及以上（Hi-Res / 全景声 / 母带）需要自定义源声明对应档位，内置直链最高 320k",
         Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

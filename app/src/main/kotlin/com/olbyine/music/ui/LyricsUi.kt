@@ -653,6 +653,7 @@ internal fun OnlineLyricsSheet(
     state: OnlineLyricsUiState,
     trackTitle: String?,
     onSelect: (LyricsCandidate) -> Unit,
+    onWriteFile: (LyricsCandidate) -> Unit = {},
     onSourceChange: (LyricsSearchSource) -> Unit,
     onQueryChange: (String, String) -> Unit,
     onRetry: () -> Unit,
@@ -764,14 +765,14 @@ internal fun OnlineLyricsSheet(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             itemsIndexed(state.candidates, key = { index, candidate -> "$index:${candidate.id}" }) { _, candidate ->
-                CandidateRow(candidate, enabled = !busy) { onSelect(candidate) }
+                CandidateRow(candidate, enabled = !busy, onClick = { onSelect(candidate) }, onWriteFile = { onWriteFile(candidate) })
             }
         }
     }
 }
 
 @Composable
-private fun CandidateRow(candidate: LyricsCandidate, enabled: Boolean, onClick: () -> Unit) {
+private fun CandidateRow(candidate: LyricsCandidate, enabled: Boolean, onClick: () -> Unit, onWriteFile: (() -> Unit)? = null) {
     val confidence = (candidate.confidence * 100).roundToLong().coerceIn(0, 100)
     val strong = confidence >= 80
     Row(
@@ -816,6 +817,10 @@ private fun CandidateRow(candidate: LyricsCandidate, enabled: Boolean, onClick: 
                 if (candidate.translationLyrics.isNotBlank()) Badge("翻译")
                 if (candidate.databaseSupport > 1) Badge("${candidate.databaseSupport} 源一致")
             }
+        }
+        if (onWriteFile != null) {
+            Spacer(Modifier.width(6.dp))
+            PillButton("写入文件", onWriteFile, style = PillStyle.TONAL, height = 30.dp, enabled = enabled)
         }
     }
 }

@@ -14,7 +14,7 @@ class DownloadNotifier(private val context: Context) {
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(CHANNEL, "下载", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "网易云歌曲下载进度"
+            description = "歌曲下载进度（网易云 / 洛雪）"
             setShowBadge(false)
         }
         manager?.createNotificationChannel(channel)

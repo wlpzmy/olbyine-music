@@ -676,6 +676,17 @@ class PlaybackService : MediaSessionService() {
                 }
                 return@Factory spec.withUri(Uri.parse(url))
             }
+            if (spec.uri.scheme == "lxtx" || spec.uri.scheme == "lxkg") {
+                val source = if (spec.uri.scheme == "lxtx") "tx" else "kg"
+                val code = spec.uri.host.orEmpty()
+                if (code.isBlank()) throw IOException("无效的歌曲标识")
+                val url = try {
+                    resolveLxForeignUrl(source, code, spec.uri.getQueryParameter("q"))
+                } catch (error: Exception) {
+                    throw IOException(error.message ?: "洛雪音乐无法播放这首歌", error)
+                }
+                return@Factory spec.withUri(Uri.parse(url))
+            }
             if (spec.uri.scheme != "ncm") return@Factory spec
             val id = spec.uri.lastPathSegment?.toLongOrNull() ?: throw IOException("无效的网易云歌曲")
             val url = try {
@@ -691,55 +702,6 @@ class PlaybackService : MediaSessionService() {
         }
         // TTA / TAK / WavPack / WMA / DTS 等安卓解不了的格式改由 FFmpeg 解码
         return FfmpegRoutingDataSource.Factory(this, resolving)
-    }
-
-    /**
-     * 洛雪自定义源优先：脚本声明了 kw 源就交给脚本取地址，失败再退回内置的酷我直链。
-     */
-    private val probeClient by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .followRedirects(true)
-            .build()
-    }
-
-    /** 自定义源给的地址能不能放；能放返回 null，不能放返回原因 */
-    private fun lxUrlProblem(url: String): String? {
-        val host = runCatching { Uri.parse(url).host }.getOrNull().orEmpty()
-        if (!url.startsWith("http")) return "返回的不是播放地址"
-        val path = url.substringBefore('#').substringBefore('?').lowercase()
-        if (ENCRYPTED_SUFFIXES.any { path.endsWith(it) }) return "返回的是加密文件"
-        return try {
-            val request = okhttp3.Request.Builder()
-                .url(url)
-                .header("Range", "bytes=0-2047")
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
-                .build()
-            probeClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use "$host 返回 HTTP ${response.code}"
-                val type = response.header("Content-Type").orEmpty().lowercase()
-                if (type.startsWith("text/") || type.contains("json") || type.contains("html") || type.contains("xml")) return@use "$host 返回的不是音频"
-                if (type.startsWith("audio/") || type.contains("octet-stream") || type.contains("flac")) return@use null
-                val bytes = response.body?.let { body -> runCatching { body.source().readByteArray(2048) }.getOrNull() }
-                if (bytes != null && audioMagic(bytes)) null else "$host 返回的不是音频"
-            }
-        } catch (_: java.net.UnknownHostException) {
-            "找不到服务器 $host，可能已经停用"
-        } catch (_: Exception) {
-            "连不上服务器 $host"
-        }
-    }
-
-    private fun audioMagic(bytes: ByteArray): Boolean {
-        if (bytes.size < 4) return false
-        val head = String(bytes, 0, 4, Charsets.ISO_8859_1)
-        if (head.startsWith("ID3") || head == "fLaC" || head.startsWith("OggS") || head.startsWith("RIFF")) return true
-        if (head.startsWith("#!AM")) return true
-        if (bytes.size > 11 && String(bytes, 4, 4, Charsets.ISO_8859_1) == "ftyp") return true
-        val b0 = bytes[0].toInt() and 0xFF
-        val b1 = bytes[1].toInt() and 0xFF
-        return b0 == 0xFF && (b1 and 0xE0) == 0xE0
     }
 
     private fun neteaseStreamQuality(): String = app.settings.settings.value.let {
@@ -773,27 +735,60 @@ class PlaybackService : MediaSessionService() {
             .put("name", song?.title ?: queued?.title?.toString().orEmpty())
             .put("singer", song?.artist ?: queued?.artist?.toString().orEmpty())
             .put("albumName", song?.album ?: queued?.albumTitle?.toString().orEmpty())
-            .put("interval", lxInterval(song?.durationMs ?: queued?.durationMs ?: 0L))
+            .put("interval", com.olbyine.music.data.LxUrlResolver.lxInterval(song?.durationMs ?: queued?.durationMs ?: 0L))
             .put("source", "kw")
-        resolveLxScriptUrl("kw", quality, musicInfo)?.let { return it }
+        com.olbyine.music.data.LxUrlResolver.resolveScriptUrl(app, "kw", quality, musicInfo)?.let { return it.url }
         return app.kuwo.playUrlBlocking(id, quality)
+    }
+
+    private fun resolveLxForeignUrl(source: String, code: String, requested: String?): String {
+        val quality = requested?.takeIf { it.isNotBlank() } ?: kuwoStreamQuality()
+        val meta = queuedMetadata(if (source == "tx") "lxtx:$code" else "lxkg:$code")
+        val interval = com.olbyine.music.data.LxUrlResolver.lxInterval(meta?.durationMs ?: 0L)
+        val name = meta?.title?.toString().orEmpty()
+        val singer = meta?.artist?.toString().orEmpty()
+        val album = meta?.albumTitle?.toString().orEmpty()
+        val musicInfo = org.json.JSONObject().apply {
+            put("source", source)
+            put("songmid", code)
+            put("songId", code)
+            put("id", "${source}_$code")
+            put("name", name)
+            put("singer", singer)
+            put("albumName", album)
+            put("interval", interval)
+            if (source == "tx") {
+                put("strMediaMid", code)
+            } else {
+                put("hash", code)
+                put("_interval", interval)
+            }
+        }
+        val resolved = com.olbyine.music.data.LxUrlResolver.resolveScriptUrl(app, source, quality, musicInfo)
+            ?: error("没有可用的 ${source.uppercase()} 音源脚本，已跳过播放")
+        return resolved.url
     }
 
     private fun resolveLxNeteaseUrl(id: Long, requested: String?): String {
         val nativeQuality = requested?.takeIf(String::isNotBlank) ?: neteaseStreamQuality()
-        val quality = when (nativeQuality) {
-            "standard" -> "128k"
-            "higher" -> "192k"
-            "exhigh" -> "320k"
-            "lossless" -> "flac"
-            "hires", "jyeffect", "sky", "jymaster" -> "flac24bit"
-            else -> nativeQuality
-        }
+        val quality = com.olbyine.music.data.KuwoClient.normalizeQuality(
+            when (nativeQuality) {
+                "standard" -> "128k"
+                "higher" -> "192k"
+                "exhigh" -> "320k"
+                "lossless" -> "flac"
+                "jyeffect" -> "flac24bit"
+                "hires" -> "hires"
+                "sky" -> "atmos"
+                "jymaster" -> "master"
+                else -> nativeQuality
+            },
+        )
         val entry = app.lxPlaylists.all().asSequence().flatMap { it.songs.asSequence() }
             .firstOrNull { it.source == "wy" && it.id == id }?.original
         // 不是从洛雪歌单来的就查一下歌曲信息：脚本按歌名歌手换源时要用
         val song = if (entry != null) null else runCatching {
-            kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(SONG_INFO_BUDGET_MS) { app.netease.song(id) } }
+            kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(com.olbyine.music.data.LxUrlResolver.SONG_INFO_BUDGET_MS) { app.netease.song(id) } }
         }.getOrNull()
         val album = entry?.albumName ?: song?.album.orEmpty()
         val musicInfo = org.json.JSONObject()
@@ -804,56 +799,11 @@ class PlaybackService : MediaSessionService() {
             .put("name", entry?.name ?: song?.title.orEmpty())
             .put("singer", entry?.singer ?: song?.artists.orEmpty().joinToString("、"))
             .put("albumName", album)
-            .put("interval", entry?.interval ?: lxInterval(song?.durationMs ?: 0L))
+            .put("interval", entry?.interval ?: com.olbyine.music.data.LxUrlResolver.lxInterval(song?.durationMs ?: 0L))
             .put("meta", org.json.JSONObject().put("songId", id.toString()).put("albumName", album))
-        val scripted = resolveLxScriptUrl("wy", quality, musicInfo)
-        if (scripted != null) return scripted
+        val scripted = com.olbyine.music.data.LxUrlResolver.resolveScriptUrl(app, "wy", quality, musicInfo)
+        if (scripted != null) return scripted.url
         return app.netease.playUrl(id, nativeQuality)
-    }
-
-    /** 洛雪的时长写法：04:29 */
-    private fun lxInterval(durationMs: Long): String =
-        if (durationMs <= 0L) "" else (durationMs / 1000).let { "%02d:%02d".format(java.util.Locale.ROOT, it / 60, it % 60) }
-
-    private fun resolveLxScriptUrl(source: String, quality: String, musicInfo: org.json.JSONObject): String? {
-        val scripts = runCatching { app.lxScripts.enabled() }.getOrDefault(emptyList())
-        val tried = HashSet<String>()
-        scripts.forEach { script ->
-            val info = runCatching {
-                kotlinx.coroutines.runBlocking {
-                    kotlinx.coroutines.withTimeoutOrNull(SCRIPT_PREPARE_BUDGET_MS) { app.lxRunner.prepare(script) }
-                }
-            }.onFailure { error ->
-                app.lxScripts.markFailed(script.id, error.message ?: "初始化失败")
-            }.getOrNull() ?: return@forEach
-            if (!script.initialized) app.lxScripts.markInitialized(script.id, info)
-            val available = info.firstOrNull { it.key == source } ?: return@forEach
-            val level = com.olbyine.music.data.KuwoClient.resolveQuality(quality, available.qualitys) ?: return@forEach
-            val levels = if (level == "flac24bit" || level == "hires") listOf(level, "flac") else listOf(level)
-            var problem = "脚本没有返回播放地址"
-            levels.forEach { requestedLevel ->
-                val url = try {
-                    kotlinx.coroutines.runBlocking {
-                        kotlinx.coroutines.withTimeoutOrNull(SCRIPT_URL_BUDGET_MS) {
-                            app.lxRunner.musicUrl(script, source, requestedLevel, musicInfo)
-                        }
-                    }.also { if (it == null) problem = "脚本取地址超时" }
-                } catch (error: Exception) {
-                    problem = error.message?.takeIf { it.isNotBlank() } ?: problem
-                    null
-                }
-                if (!url.isNullOrBlank() && tried.add(url)) {
-                    val failure = lxUrlProblem(url)
-                    if (failure == null) {
-                        app.lxRunner.report(script.id, true, listOf(available.name, musicInfo.optString("name"), requestedLevel).filter(String::isNotBlank).joinToString(" · "))
-                        return url
-                    }
-                    problem = failure
-                }
-            }
-            app.lxRunner.report(script.id, false, "${available.name}：$problem")
-        }
-        return null
     }
 
     @OptIn(UnstableApi::class)
@@ -1236,10 +1186,6 @@ class PlaybackService : MediaSessionService() {
     private companion object {
         const val ACTION_FAVORITE = "com.olbyine.music.FAVORITE"
         const val ACTION_DESKTOP_LYRIC = "com.olbyine.music.DESKTOP_LYRIC"
-        private val ENCRYPTED_SUFFIXES = listOf(".mgg", ".mflac", ".mfla", ".mmp4", ".m4a.lz", ".qmc0", ".qmc2", ".qmc3", ".qmcflac", ".qmcogg", ".tm0", ".tm2", ".tm3")
-        private const val SCRIPT_PREPARE_BUDGET_MS = 8_000L
-        private const val SCRIPT_URL_BUDGET_MS = 12_000L
-        private const val SONG_INFO_BUDGET_MS = 3_000L
     }
 }
 
