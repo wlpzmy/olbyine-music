@@ -978,6 +978,7 @@ internal fun LibraryScreen(
                             HeaderMode.SELECTING -> SelectionBar(
                                 count = selection.ids.size,
                                 total = displayedTracks.size,
+                                selectedIds = selection.ids.toSet(),
                                 onClose = { selection.clear() },
                                 onSelectAll = {
                                     haptics.tick(HapticArea.SCRUB)
@@ -1471,6 +1472,7 @@ private fun SearchHeader(value: String, onValueChange: (String) -> Unit, onClose
 private fun SelectionBar(
     count: Int,
     total: Int,
+    selectedIds: Set<String>,
     onClose: () -> Unit,
     onSelectAll: () -> Unit,
     onAddToPlaylist: () -> Unit,
@@ -1489,6 +1491,10 @@ private fun SelectionBar(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
+        }
+        LocalBatchTagOpen.current?.let { openBatch ->
+            OlbyineIconButton(Icons.Rounded.Edit, "批量标签", { openBatch(selectedIds) })
+            Spacer(Modifier.width(4.dp))
         }
         OlbyineIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "加入歌单", onAddToPlaylist)
         Spacer(Modifier.width(8.dp))

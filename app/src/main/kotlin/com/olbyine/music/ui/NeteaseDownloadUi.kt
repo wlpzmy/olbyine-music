@@ -35,6 +35,7 @@ internal fun NeteaseDownloadDialog(
     song: NeteaseSong,
     defaultLevel: String,
     saveLyrics: Boolean,
+    embedLyrics: Boolean = true,
     onDismiss: () -> Unit,
     onPick: (String) -> Unit,
 ) {
@@ -48,7 +49,7 @@ internal fun NeteaseDownloadDialog(
             Text(
                 listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · ") +
                     "　·　保存到 " + com.olbyine.music.data.NeteaseDownloader.FOLDER +
-                    if (saveLyrics) "（含 .lrc 歌词）" else "",
+                    lyricSuffix(saveLyrics, embedLyrics),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -110,6 +111,7 @@ internal fun LxDownloadDialog(
     subtitle: String,
     defaultLevel: String,
     saveLyrics: Boolean,
+    embedLyrics: Boolean = true,
     onDismiss: () -> Unit,
     onPick: (String) -> Unit,
 ) {
@@ -122,7 +124,7 @@ internal fun LxDownloadDialog(
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
             Text(
                 subtitle + "　·　保存到 " + com.olbyine.music.data.NeteaseDownloader.FOLDER +
-                    if (saveLyrics) "（含 .lrc 歌词）" else "",
+                    lyricSuffix(saveLyrics, embedLyrics),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -176,6 +178,13 @@ internal fun LxDownloadDialog(
             )
         }
     }
+}
+
+private fun lyricSuffix(saveLyrics: Boolean, embedLyrics: Boolean): String {
+    val items = ArrayList<String>(2)
+    if (embedLyrics) items += "音频内嵌歌词"
+    if (saveLyrics) items += ".lrc 歌词"
+    return if (items.isEmpty()) "" else "（${items.joinToString("、")}）"
 }
 
 /** 下载过的歌再次下载时的询问；点空白处关闭等于跳过 */

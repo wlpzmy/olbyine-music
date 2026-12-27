@@ -36,6 +36,10 @@ data class LxDownloadSource(
     val candidates: Int = 0,
     /** 真实容器格式（flac/mp3/m4a…），用于决定落盘扩展名 */
     val type: String = "",
+    /** 音源明确要求的请求头（内存传递，不写日志） */
+    val headers: List<LinkHeader> = emptyList(),
+    /** 直链前缀解析出的真实采样率（Hz），解析不到为 0 */
+    val sampleRateHz: Int = 0,
 )
 
 object LxDownloads {
@@ -177,6 +181,8 @@ object LxDownloads {
             origin = pick.candidate.origin,
             candidates = pick.probed,
             type = pick.candidate.audioType,
+            headers = pick.candidate.headers,
+            sampleRateHz = pick.candidate.sampleRateHz,
         )
     }
 

@@ -32,7 +32,7 @@ object DownloadFileNameFormat {
         val description: String,
     )
 
-    data class Fields(
+    data class Fields @JvmOverloads constructor(
         val title: String = "",
         val artist: String = "",
         val album: String = "",
@@ -41,8 +41,12 @@ object DownloadFileNameFormat {
         val quality: String = "",
         /** 实际取源平台或自定义源名称 */
         val source: String = "",
+        /** 实际下到这首歌的已导入音源简称（音源管理里可自定义；拿不到为空，整段跳过） */
+        val sourceShortName: String = "",
         val year: Int = 0,
         val trackNumber: Int = 0,
+        /** 下载文件解析出的真实采样率（Hz）；0 表示拿不到，采样率模块会跳过 */
+        val sampleRateHz: Int = 0,
     )
 
     const val DEFAULT_SEPARATOR = "-"
@@ -67,6 +71,8 @@ object DownloadFileNameFormat {
         Module("album", "专辑", "歌曲所属专辑名，未知专辑自动跳过"),
         Module("albumArtist", "专辑艺人", "专辑艺人，来源未提供时自动跳过"),
         Module("quality", "音质档位", "按实际下载档位显示：无损、Hi-Res、母带等"),
+        Module("sampleRate", "采样率", "按下载文件解析出的真实采样率显示，如 44.1kHz / 48kHz / 96kHz；拿不到自动跳过"),
+        Module("sourceShortName", "音源", "实际下到这首歌的已导入音源简称（音源管理可自定义；不是平台名，拿不到自动跳过）"),
         Module("source", "来源平台", "实际取源的平台或自定义源名称"),
         Module("year", "年份", "仅当曲目或下载源提供年份时显示，拿不到自动跳过"),
         Module("trackNumber", "曲号", "仅当曲目或下载源提供曲号时显示，拿不到自动跳过"),
@@ -80,7 +86,9 @@ object DownloadFileNameFormat {
         album = "示例专辑",
         albumArtist = "李佳薇",
         quality = "master",
+        sampleRateHz = 96000,
         source = "网易云音乐",
+        sourceShortName = "示例源",
         year = 2024,
         trackNumber = 7,
     )
@@ -171,6 +179,22 @@ object DownloadFileNameFormat {
         }
     }
 
+    /**
+     * 采样率统一显示为 kHz：
+     * - 整数 kHz 不带小数（48000 → 48kHz、192000 → 192kHz、384000 → 384kHz、768000 → 768kHz）；
+     * - 非整数 kHz 保留一位小数（44100 → 44.1kHz、88200 → 88.2kHz、352800 → 352.8kHz）；
+     * - DSD 的 MHz 级采样率也统一折算为 kHz（2822400 → 2822.4kHz），不设 192kHz 上限；
+     * - 未知 / 非正数返回空字符串，调用方整段跳过。
+     */
+    @JvmStatic
+    fun formatSampleRateHz(hz: Int): String {
+        if (hz <= 0) return ""
+        if (hz % 1000 == 0) return "${hz / 1000}kHz"
+        // 以 0.1kHz 为单位四舍五入，避免浮点格式化误差；整数 kHz 只在 hz 能被 1000 整除时出现。
+        val tenths = (hz.toLong() + 50L) / 100L
+        return "${tenths / 10}.${tenths % 10}kHz"
+    }
+
     private fun cleanText(raw: String?, ignored: Set<String> = emptySet()): String {
         val text = raw.orEmpty().trim()
         return if (text.isEmpty() || text in ignored) "" else text
@@ -182,7 +206,9 @@ object DownloadFileNameFormat {
         "album" -> cleanText(fields.album, UNKNOWN_ALBUM)
         "albumArtist" -> cleanText(fields.albumArtist, UNKNOWN_ARTIST)
         "quality" -> qualityLabel(fields.quality)
+        "sampleRate" -> formatSampleRateHz(fields.sampleRateHz)
         "source" -> cleanText(fields.source)
+        "sourceShortName" -> cleanText(fields.sourceShortName)
         "year" -> if (fields.year > 0) fields.year.toString() else ""
         "trackNumber" -> if (fields.trackNumber > 0) fields.trackNumber.toString() else ""
         else -> ""

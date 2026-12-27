@@ -274,6 +274,7 @@ class PlaybackService : MediaSessionService() {
         override fun onEvents(player: Player, events: Player.Events) {
             if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED)) {
                 app.lyricsHub.setCurrent(player.currentMediaItem?.mediaId)
+                applyWakeMode(player, player.currentMediaItem)
             }
             if (events.containsAny(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) {
                 preferences.edit()
@@ -288,6 +289,7 @@ class PlaybackService : MediaSessionService() {
 
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
             focusResume.onMediaItemChanged()
+            exoPlayer?.let { applyWakeMode(it, mediaItem) }
             // 换成另一首由 onEvents 里的 id 比较处理；id 没变（单曲循环/同一首又播一遍）在这里单独计一次
             if (mediaItem?.mediaId != null && mediaItem.mediaId == exoPlayer?.currentMediaItem?.mediaId &&
                 (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
@@ -887,7 +889,7 @@ class PlaybackService : MediaSessionService() {
                 handlesAudioFocus(),
             )
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         player.repeatMode = runCatching { preferences.getInt(SettingsRepository.KEY_PLAY_REPEAT, Player.REPEAT_MODE_OFF) }.getOrDefault(Player.REPEAT_MODE_OFF)
             .takeIf { it in Player.REPEAT_MODE_OFF..Player.REPEAT_MODE_ALL } ?: Player.REPEAT_MODE_OFF
@@ -948,6 +950,14 @@ class PlaybackService : MediaSessionService() {
         usbBitPerfectAudio = usbAudio
         usbAudio.start(player)
         return player
+    }
+
+    /** 本地文件只持 CPU 锁，不占 Wi-Fi 锁；网络直链播放时才升级为网络唤醒锁。 */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun applyWakeMode(player: Player, mediaItem: androidx.media3.common.MediaItem?) {
+        if (player !is ExoPlayer) return
+        val scheme = mediaItem?.localConfiguration?.uri?.scheme?.lowercase()
+        player.setWakeMode(if (scheme == "http" || scheme == "https") C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
     }
 
     @OptIn(UnstableApi::class)

@@ -1,6 +1,6 @@
 # Olbyine
 
-> 魔改版说明（分支分工、魔改功能、安装与跟版流程）见 [《魔改版说明.md》](魔改版说明.md)。
+> 本仓库为魔改版 fork，魔改功能与分支说明见 [《魔改版说明.md》](魔改版说明.md)。
 
 [![最新版本](https://img.shields.io/github/v/release/Huliang2597/olbyine-music?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&sort=semver&color=5B47FF)](https://github.com/Huliang2597/olbyine-music/releases/latest)
 [![发布日期](https://img.shields.io/github/release-date/Huliang2597/olbyine-music?label=%E5%8F%91%E5%B8%83%E6%97%A5%E6%9C%9F)](https://github.com/Huliang2597/olbyine-music/releases)

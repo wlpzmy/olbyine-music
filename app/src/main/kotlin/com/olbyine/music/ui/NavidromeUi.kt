@@ -66,6 +66,7 @@ import com.olbyine.music.data.NdAlbum
 import com.olbyine.music.data.NdArtist
 import com.olbyine.music.data.NdPlaylist
 import com.olbyine.music.data.NdSong
+import com.olbyine.music.data.StartPageCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -100,6 +101,19 @@ internal fun NavidromeScreen(
     onRevealHandled: () -> Unit = {},
 ) {
     val server by client.server.collectAsState()
+    val startup = LocalStartupUiRequest.current?.takeIf { it.category == StartPageCatalog.NAVIDROME }
+    val startupResolved = remember(startup, server) {
+        startup?.let {
+            StartPageCatalog.resolveAvailable(
+                StartPageCatalog.NAVIDROME,
+                it.tab,
+                serverConfigured = server != null,
+            )
+        }
+    }
+    LaunchedEffect(Unit) {
+        startupResolved?.message?.let { message -> startup?.onFallback?.invoke(message) }
+    }
     var pendingSong by remember { mutableStateOf<String?>(null) }
     var pendingRevealTitle by remember { mutableStateOf<String?>(null) }
     val routes = rememberPageStack<NdRoute>()
@@ -141,7 +155,7 @@ internal fun NavidromeScreen(
                 NdSignIn(client)
             }
         } else {
-            PageStack(routes, backEnabled = true, base = { NdHome(bottomPadding) }) { route ->
+            PageStack(routes, backEnabled = true, base = { NdHome(bottomPadding, startupResolved?.tab) }) { route ->
                 val back: () -> Unit = { routes.pop() }
                 Box(
                     Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -222,9 +236,11 @@ private fun NdSignIn(client: NavidromeClient) {
 }
 
 @Composable
-private fun NdHome(bottomPadding: Dp) {
+private fun NdHome(bottomPadding: Dp, initialTab: String? = null) {
     val nd = LocalNd.current ?: return
-    var tab by rememberSaveable { mutableStateOf(NdTab.ALBUMS) }
+    var tab by rememberSaveable {
+        mutableStateOf(initialTab?.let { id -> NdTab.entries.firstOrNull { it.name == id } } ?: NdTab.ALBUMS)
+    }
     val server by nd.client.server.collectAsState()
     Column(Modifier.fillMaxSize()) {
         NdHeader()

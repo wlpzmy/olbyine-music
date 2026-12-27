@@ -85,6 +85,7 @@ import com.olbyine.music.data.KuwoClient
 import com.olbyine.music.data.KuwoPlaylist
 import com.olbyine.music.data.KuwoSong
 import com.olbyine.music.data.LxPlaylist
+import com.olbyine.music.data.StartPageCatalog
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -139,7 +140,24 @@ internal fun KuwoScreen(
     }
 
     val context = LocalContext.current
-    var tab by rememberSaveable { mutableStateOf(KuwoTab.MINE) }
+    val startup = LocalStartupUiRequest.current?.takeIf { it.category == StartPageCatalog.KUWO }
+    val startupResolved = remember(startup) {
+        startup?.let {
+            StartPageCatalog.resolveAvailable(
+                StartPageCatalog.KUWO,
+                it.tab,
+                lxSourceAvailable = it.lxSourceAvailable,
+            )
+        }
+    }
+    var tab by rememberSaveable {
+        mutableStateOf(
+            startupResolved?.tab?.let { id -> KuwoTab.entries.firstOrNull { it.name == id } } ?: KuwoTab.MINE,
+        )
+    }
+    LaunchedEffect(Unit) {
+        startupResolved?.message?.let { message -> startup?.onFallback?.invoke(message) }
+    }
     var showImport by remember { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<LxPlaylist?>(null) }
@@ -1599,14 +1617,9 @@ private fun KuwoSongRow(
         val lxToggle = LocalLxFavoriteToggle.current
         val lxDownload = LocalLxSongDownload.current
         if (lxDownload != null && song.isMatched && song.source != "tx" && song.source != "kg") {
-            GhostIconButton(
-                Icons.Rounded.FileDownload,
-                "下载",
-                { lxDownload(song) },
-                size = 36.dp,
-                iconSize = 18.dp,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            val downloadKey = com.olbyine.music.data.LxDownloads.taskOf(song)?.key
+            val downloadState = downloadKey?.let { LocalNeteaseDownloads.current[it] }
+            DownloadInlinePill(downloadState, { lxDownload(song) }, compact = true)
         }
         if (actions != null && song.isMatched) {
             val track = remember(song) { song.toTrack() }

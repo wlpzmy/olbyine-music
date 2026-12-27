@@ -300,6 +300,7 @@ internal class LyricsWidgetRenderer(context: Context) {
             val lyrics = snapshot.ids[WidgetKind.LYRICS]?.isNotEmpty() == true
             val nowPlaying = snapshot.ids[WidgetKind.NOW_PLAYING]?.isNotEmpty() == true
             if (lyrics || nowPlaying) {
+                AudioEnergy.noteWidgetDemand()
                 val smooth = lyrics || widgetStyle(snapshot.style).animated
                 val interval = if (smooth) (1000f / snapshot.fps.coerceIn(1f, 240f)).toLong() else 1000L
                 wake((interval - (SystemClock.uptimeMillis() - started)).coerceAtLeast(4L))

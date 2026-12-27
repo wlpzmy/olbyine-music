@@ -161,6 +161,7 @@ internal fun DownloadManagerPage(viewModel: MainViewModel) {
                     record.fileName +
                         (if (record.tagged) " · 标签已内嵌" else " · 标签未内嵌") +
                         (if (record.coverEmbedded) "+封面" else "") +
+                        (if (record.lyricsEmbedded) " · 歌词已内嵌" else "") +
                         (if (record.lyricsUri != null) " · 含 .lrc" else ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -231,6 +232,8 @@ private fun DownloadProgressRow(
                 Text(
                     buildString {
                         if (state.paused) append("已暂停 · ")
+                        if (state.stage.isNotBlank()) append(state.stage).append(" · ")
+                        if (state.route.isNotBlank()) append(state.route).append(" · ")
                         append(downloadQualityBadge(state.level))
                         append(" · ")
                         if (state.totalBytes > 0L) {
@@ -238,6 +241,7 @@ private fun DownloadProgressRow(
                             append(formatDownloadSize(state.bytes))
                             append(" / ")
                             append(formatDownloadSize(state.totalBytes))
+                            if (state.speedBytesPerSec > 0L) append(" · ${formatDownloadSize(state.speedBytesPerSec)}/s · 剩余 ${state.etaSeconds}s")
                         } else {
                             append("下载中 · ")
                             append(formatDownloadSize(state.bytes))

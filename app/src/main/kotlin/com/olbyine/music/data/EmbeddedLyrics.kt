@@ -19,6 +19,7 @@ internal object EmbeddedLyrics {
                 channel?.invoke()?.use { mp4(it) }
             head.size >= 4 && String(head, 0, 4, Charsets.ISO_8859_1) == "OggS" -> open()?.use { vorbisScan(it) }
             head.size >= 4 && String(head, 0, 4, Charsets.ISO_8859_1) == "FORM" -> open()?.use { aiffId3(it) }
+            head.size >= 4 && String(head, 0, 4, Charsets.ISO_8859_1) == "RIFF" -> open()?.use { wavId3(it) }
             else -> null
         }?.trim()?.takeIf { it.length >= 2 }
     }.getOrNull()
@@ -131,6 +132,25 @@ internal object EmbeddedLyrics {
         val seconds = (ms % 60_000) / 1000
         val hundredths = (ms % 1000) / 10
         return "[%02d:%02d.%02d]".format(minutes, seconds, hundredths)
+    }
+
+    private fun wavId3(input: InputStream): String? {
+        val header = input.readNBytesCompat(12)
+        if (header.size < 12 || String(header, 0, 4, Charsets.ISO_8859_1) != "RIFF" ||
+            String(header, 8, 4, Charsets.ISO_8859_1) != "WAVE"
+        ) return null
+        while (true) {
+            val chunk = input.readNBytesCompat(8)
+            if (chunk.size < 8) return null
+            val id = String(chunk, 0, 4, Charsets.ISO_8859_1)
+            val size = ByteBuffer.wrap(chunk, 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+            if (size < 0) return null
+            if (id == "id3 " || id == "ID3 ") {
+                if (size <= 0 || size > MAX_TAG) return null
+                return id3(input.readNBytesCompat(size).inputStream())
+            }
+            input.skipFully(size.toLong() + (size and 1))
+        }
     }
 
     private fun aiffId3(input: InputStream): String? {

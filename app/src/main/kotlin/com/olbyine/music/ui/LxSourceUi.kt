@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import com.olbyine.music.OlbyineApplication
 import com.olbyine.music.data.LxScript
 import com.olbyine.music.data.LxScriptStore
+import com.olbyine.music.data.SourceShortNames
+import com.olbyine.music.data.DownloadFileNameConfig
+import com.olbyine.music.data.DownloadFileNameFormat
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -45,6 +49,7 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
     var scripts by remember { mutableStateOf(store.all()) }
     var pendingDelete by remember { mutableStateOf<LxScript?>(null) }
     var showUrlImport by remember { mutableStateOf(false) }
+    var editingShort by remember { mutableStateOf<LxScript?>(null) }
     var initializing by remember { mutableStateOf<Set<String>>(emptySet()) }
     val lastCalls by app.lxRunner.lastCalls.collectAsState()
     val haptics = rememberHaptics()
@@ -221,6 +226,22 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
+            val effectiveShort = SourceShortNames.effective(script.name, script.shortName)
+            Row(
+                Modifier.fillMaxWidth().padding(start = 34.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "文件名简称：$effectiveShort" + if (SourceShortNames.isCustom(script.shortName)) "（自定义）" else "（默认）",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(6.dp))
+                GlassTextButton(onClick = { editingShort = script }) { Text("编辑简称") }
+            }
             lastCalls[script.id]?.takeIf { script.enabled && !busy }?.let { call ->
                 Text(
                     if (call.ok) "最近取到：${call.detail}" else "最近一次没取到地址，已改用内置源 · ${call.detail}",
@@ -260,6 +281,49 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
                 }
             },
         )
+    }
+
+    editingShort?.let { target ->
+        var draft by remember(target.id, target.shortName) { mutableStateOf(target.shortName) }
+        val defaultShort = SourceShortNames.defaultFor(target.name)
+        val effectiveShort = SourceShortNames.effective(target.name, draft)
+        val currentSettings = app.settings.settings.value
+        val previewConfig = DownloadFileNameConfig(currentSettings.downloadFileNameModules, currentSettings.downloadFileNameSeparator).normalized()
+        val previewName = DownloadFileNameFormat.buildFileName(
+            DownloadFileNameFormat.SAMPLE_FIELDS.copy(sourceShortName = effectiveShort),
+            previewConfig.modules, previewConfig.separator, "flac",
+        )
+        OlbyineDialog(
+            onDismissRequest = { editingShort = null },
+            title = "音源简称",
+            confirmButton = {
+                GlassTextButton(onClick = {
+                    store.update(target.copy(shortName = if (draft.isBlank()) "" else SourceShortNames.sanitize(draft)))
+                    editingShort = null
+                    refresh()
+                    onMessage("已保存「${target.name}」简称：${SourceShortNames.effective(target.name, draft)}")
+                }) { Text("保存") }
+            },
+            dismissButton = { GlassTextButton(onClick = { editingShort = null }) { Text("取消") } },
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text("音源：${target.name}", style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "默认简称：$defaultShort。留空保存即恢复默认；非法字符 / \\ : * ? \" < > | 会替换为 _，最多 8 个字符；清空后回默认。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OlbyineTextField(draft, { draft = it.replace("\n", "").take(24) }, "简称（留空使用默认：$defaultShort）")
+                Spacer(Modifier.height(10.dp))
+                Text("实际写入文件名：$effectiveShort", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(4.dp))
+                Text("按当前命名格式预览：$previewName", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                GlassTextButton(onClick = { draft = "" }) { Text("清空恢复默认") }
+            }
+        }
     }
 
     pendingDelete?.let { target ->

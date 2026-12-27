@@ -173,6 +173,16 @@ class SettingsRepository(context: Context) {
 
     fun setNeteaseDownloadLyrics(value: Boolean) = update { it.copy(neteaseDownloadLyrics = value) }
 
+    fun setDownloadEmbedLyrics(value: Boolean) = update { it.copy(downloadEmbedLyrics = value) }
+
+    fun setAllSourcesSearch(value: Boolean) = update { it.copy(allSourcesSearch = value) }
+
+    fun setDownloadThreads(value: Int) = update { it.copy(downloadThreads = value.coerceIn(1, 32)) }
+
+    fun setDownloadConcurrentTasks(value: Int) = update { it.copy(downloadConcurrentTasks = value.coerceIn(1, 4)) }
+
+    fun setDownloadRoute(value: String) = update { it.copy(downloadRoute = value.takeIf { v -> v in setOf("auto", "direct", "relay") } ?: "auto") }
+
     fun setNeteaseDownloadCover(value: Boolean) = update { it.copy(neteaseDownloadCover = value) }
 
     fun setDownloadSkipDuplicates(value: Boolean) = update { it.copy(downloadSkipDuplicates = value) }
@@ -192,6 +202,20 @@ class SettingsRepository(context: Context) {
             downloadFileNameModules = DownloadFileNameFormat.DEFAULT_MODULES,
             downloadFileNameSeparator = DownloadFileNameFormat.DEFAULT_SEPARATOR,
         )
+    }
+
+    fun setDownloadMethod(value: String) = update { it.copy(downloadMethod = DownloadMethod.normalize(value)) }
+
+    fun setExternalDownloader(packageName: String, label: String) = update {
+        it.copy(externalDownloaderPackage = packageName.trim(), externalDownloaderLabel = label.trim())
+    }
+
+    fun clearExternalDownloader() = update {
+        it.copy(externalDownloaderPackage = "", externalDownloaderLabel = "")
+    }
+
+    fun setRelayConfig(baseUrl: String, secret: String) = update {
+        it.copy(relayBaseUrl = baseUrl.trim().trimEnd('/'), relaySecret = secret.trim())
     }
 
     fun setKuwoQualityWifi(value: String) = update { it.copy(kuwoQualityWifi = value) }
@@ -215,11 +239,35 @@ class SettingsRepository(context: Context) {
     fun setResumeAfterOtherApp(value: Boolean) = update { it.copy(resumeAfterOtherApp = value) }
     fun setLockScreenStyle(value: String) = update { it.copy(lockScreenStyle = value) }
 
-    fun setStartPage(value: String) = update { it.copy(startPage = value) }
+    /** 新版两级启动选择：大类 + 该大类内的具体标签页。 */
+    fun setStartDestination(category: String, tab: String) = update { current ->
+        withStartTarget(current, StartPageCatalog.resolve(category, tab))
+    }
 
-    fun setStartLibrarySection(value: String) = update { it.copy(startLibrarySection = value) }
+    private fun withStartTarget(current: UserSettings, target: StartTarget): UserSettings {
+        val streaming = target.category != StartPageCatalog.LIBRARY
+        return current.copy(
+            startCategory = target.category,
+            startTab = target.tab,
+            startPage = if (streaming) "streaming" else "library",
+            startLibrarySection = if (target.category == StartPageCatalog.LIBRARY) target.tab else current.startLibrarySection,
+            startStreamingProvider = if (streaming) target.category else current.startStreamingProvider,
+        )
+    }
 
-    fun setStartStreamingProvider(value: String) = update { it.copy(startStreamingProvider = value) }
+    // 旧入口保留兼容：按旧语义迁移到两级选择。
+    fun setStartPage(value: String) = update { current ->
+        withStartTarget(current, StartPageCatalog.migrateLegacy(value, current.startLibrarySection, current.startStreamingProvider))
+    }
+
+    fun setStartLibrarySection(value: String) = update { current ->
+        withStartTarget(current, StartPageCatalog.resolve(StartPageCatalog.LIBRARY, value))
+    }
+
+    fun setStartStreamingProvider(value: String) = update { current ->
+        val category = value.takeIf { StartPageCatalog.categoryOf(it) != null && it != StartPageCatalog.LIBRARY } ?: StartPageCatalog.NETEASE
+        withStartTarget(current, StartTarget(category, StartPageCatalog.defaultTab(category)))
+    }
 
     private fun update(transform: (UserSettings) -> UserSettings) {
         val next = transform(_settings.value)
@@ -316,11 +364,21 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_NETEASE_ONLINE, next.neteaseOnline)
             .putString(KEY_NETEASE_DOWNLOAD_QUALITY, next.neteaseDownloadQuality)
             .putBoolean(KEY_NETEASE_DOWNLOAD_LYRICS, next.neteaseDownloadLyrics)
+            .putBoolean(KEY_DOWNLOAD_EMBED_LYRICS, next.downloadEmbedLyrics)
+            .putBoolean(KEY_ALL_SOURCES_SEARCH, next.allSourcesSearch)
+            .putInt(KEY_DOWNLOAD_THREADS, next.downloadThreads)
+            .putInt(KEY_DOWNLOAD_CONCURRENT, next.downloadConcurrentTasks)
+            .putString(KEY_DOWNLOAD_ROUTE, next.downloadRoute)
             .putBoolean(KEY_NETEASE_DOWNLOAD_COVER, next.neteaseDownloadCover)
             .putBoolean(KEY_DOWNLOAD_SKIP_DUPLICATES, next.downloadSkipDuplicates)
             .putBoolean(KEY_DOWNLOAD_ASK_DUPLICATES, next.downloadAskDuplicates)
             .putString(KEY_DOWNLOAD_FILE_NAME_MODULES, DownloadFileNameFormat.encodeModules(next.downloadFileNameModules))
             .putString(KEY_DOWNLOAD_FILE_NAME_SEPARATOR, next.downloadFileNameSeparator)
+            .putString(KEY_DOWNLOAD_METHOD, DownloadMethod.normalize(next.downloadMethod))
+            .putString(KEY_EXTERNAL_DOWNLOADER_PACKAGE, next.externalDownloaderPackage)
+            .putString(KEY_EXTERNAL_DOWNLOADER_LABEL, next.externalDownloaderLabel)
+            .putString(KEY_RELAY_BASE_URL, next.relayBaseUrl)
+            .putString(KEY_RELAY_SECRET, next.relaySecret)
             .putString(KEY_KUWO_QUALITY_WIFI, next.kuwoQualityWifi)
             .putString(KEY_KUWO_QUALITY_MOBILE, next.kuwoQualityMobile)
             .putString(KEY_LX_DOWNLOAD_QUALITY, next.lxDownloadQuality)
@@ -336,6 +394,8 @@ class SettingsRepository(context: Context) {
                 .putString(KEY_START_PAGE, next.startPage)
                 .putString(KEY_START_LIBRARY_SECTION, next.startLibrarySection)
                 .putString(KEY_START_PROVIDER, next.startStreamingProvider)
+                .putString(KEY_START_CATEGORY, next.startCategory)
+                .putString(KEY_START_TAB, next.startTab)
             .apply()
         com.olbyine.music.playback.AudioEffects.update(next)
     }
@@ -363,6 +423,18 @@ class SettingsRepository(context: Context) {
         val theme = runCatching {
             ThemeMode.valueOf(s(KEY_THEME, null) ?: ThemeMode.SYSTEM.name)
         }.getOrDefault(ThemeMode.SYSTEM)
+        val storedCategory = s(KEY_START_CATEGORY, null)
+        val storedTab = s(KEY_START_TAB, null)
+        val legacyPage = s(KEY_START_PAGE, null)
+        val legacySection = s(KEY_START_LIBRARY_SECTION, null)
+        val legacyProvider = s(KEY_START_PROVIDER, null)
+        val startTarget = StartPageCatalog.decodeStored(
+            storedCategory = storedCategory,
+            storedTab = storedTab,
+            legacyPage = legacyPage ?: "library",
+            legacyLibrarySection = legacySection ?: "ALL",
+            legacyStreamingProvider = legacyProvider ?: "netease",
+        )
         return UserSettings(
             themeMode = theme,
             lyricFontSize = f(KEY_LYRIC_SIZE, 30f),
@@ -456,11 +528,21 @@ class SettingsRepository(context: Context) {
             neteaseOnline = b(KEY_NETEASE_ONLINE, true),
             neteaseDownloadQuality = s(KEY_NETEASE_DOWNLOAD_QUALITY, null) ?: "exhigh",
             neteaseDownloadLyrics = b(KEY_NETEASE_DOWNLOAD_LYRICS, true),
+            downloadEmbedLyrics = b(KEY_DOWNLOAD_EMBED_LYRICS, true),
+            allSourcesSearch = b(KEY_ALL_SOURCES_SEARCH, true),
+            downloadThreads = i(KEY_DOWNLOAD_THREADS, 16).coerceIn(1, 32),
+            downloadConcurrentTasks = i(KEY_DOWNLOAD_CONCURRENT, 2).coerceIn(1, 4),
+            downloadRoute = s(KEY_DOWNLOAD_ROUTE, "auto").takeIf { it in setOf("auto", "direct", "relay") } ?: "auto",
             neteaseDownloadCover = b(KEY_NETEASE_DOWNLOAD_COVER, false),
             downloadSkipDuplicates = b(KEY_DOWNLOAD_SKIP_DUPLICATES, false),
             downloadAskDuplicates = b(KEY_DOWNLOAD_ASK_DUPLICATES, true),
             downloadFileNameModules = DownloadFileNameFormat.decodeModules(s(KEY_DOWNLOAD_FILE_NAME_MODULES, null)),
             downloadFileNameSeparator = DownloadFileNameFormat.normalizeSeparator(s(KEY_DOWNLOAD_FILE_NAME_SEPARATOR, null)),
+            downloadMethod = s(KEY_DOWNLOAD_METHOD, null)?.takeIf { it in DownloadMethod.OPTIONS.map { o -> o.first } } ?: DownloadMethod.PERFECT,
+            externalDownloaderPackage = s(KEY_EXTERNAL_DOWNLOADER_PACKAGE, null).orEmpty(),
+            externalDownloaderLabel = s(KEY_EXTERNAL_DOWNLOADER_LABEL, null).orEmpty(),
+            relayBaseUrl = s(KEY_RELAY_BASE_URL, null) ?: com.olbyine.music.BuildConfig.BESTLINK_RELAY_BASE_URL,
+            relaySecret = s(KEY_RELAY_SECRET, null) ?: com.olbyine.music.BuildConfig.BESTLINK_RELAY_SECRET,
             kuwoQualityWifi = s(KEY_KUWO_QUALITY_WIFI, null) ?: s(KEY_KUWO_QUALITY, "master") ?: "master",
             kuwoQualityMobile = s(KEY_KUWO_QUALITY_MOBILE, null) ?: s(KEY_KUWO_QUALITY_WIFI, null) ?: "master",
             lxDownloadQuality = s(KEY_LX_DOWNLOAD_QUALITY, null) ?: "master",
@@ -473,9 +555,11 @@ class SettingsRepository(context: Context) {
             multiAppPlayback = b(KEY_MULTI_APP_PLAYBACK, false),
             resumeAfterOtherApp = b(KEY_RESUME_AFTER_OTHER_APP, true),
             lockScreenStyle = runCatching { preferences.getString(KEY_LOCK_SCREEN_STYLE, null) }.getOrNull() ?: "classic",
-            startPage = s(KEY_START_PAGE, null) ?: "library",
-            startLibrarySection = s(KEY_START_LIBRARY_SECTION, null) ?: "ALL",
-            startStreamingProvider = s(KEY_START_PROVIDER, null) ?: "netease",
+            startPage = if (startTarget.category == StartPageCatalog.LIBRARY) "library" else "streaming",
+            startLibrarySection = if (startTarget.category == StartPageCatalog.LIBRARY) startTarget.tab else (legacySection ?: "ALL"),
+            startStreamingProvider = if (startTarget.category != StartPageCatalog.LIBRARY) startTarget.category else (legacyProvider ?: "netease"),
+            startCategory = startTarget.category,
+            startTab = startTarget.tab,
         ).also { com.olbyine.music.playback.AudioEffects.update(it) }
     }
 
@@ -508,11 +592,21 @@ class SettingsRepository(context: Context) {
         const val KEY_NETEASE_ONLINE = "netease_online"
         const val KEY_NETEASE_DOWNLOAD_QUALITY = "netease_download_quality"
         const val KEY_NETEASE_DOWNLOAD_LYRICS = "netease_download_lyrics"
+        const val KEY_DOWNLOAD_EMBED_LYRICS = "download_embed_lyrics"
         const val KEY_NETEASE_DOWNLOAD_COVER = "netease_download_cover"
         const val KEY_DOWNLOAD_SKIP_DUPLICATES = "download_skip_duplicates"
         const val KEY_DOWNLOAD_ASK_DUPLICATES = "download_ask_duplicates"
         const val KEY_DOWNLOAD_FILE_NAME_MODULES = "download_file_name_modules"
         const val KEY_DOWNLOAD_FILE_NAME_SEPARATOR = "download_file_name_separator"
+        const val KEY_DOWNLOAD_METHOD = "download_method"
+        const val KEY_ALL_SOURCES_SEARCH = "all_sources_search_v1"
+        const val KEY_DOWNLOAD_THREADS = "download_threads_v1"
+        const val KEY_DOWNLOAD_CONCURRENT = "download_concurrent_v1"
+        const val KEY_DOWNLOAD_ROUTE = "download_route_v1"
+        const val KEY_EXTERNAL_DOWNLOADER_PACKAGE = "external_downloader_package"
+        const val KEY_EXTERNAL_DOWNLOADER_LABEL = "external_downloader_label"
+        const val KEY_RELAY_BASE_URL = "bestlink_relay_base_url"
+        const val KEY_RELAY_SECRET = "bestlink_relay_secret"
         const val KEY_KUWO_QUALITY = "kuwo_quality"
         const val KEY_KUWO_QUALITY_WIFI = "kuwo_quality_wifi"
         const val KEY_KUWO_QUALITY_MOBILE = "kuwo_quality_mobile"
@@ -530,6 +624,8 @@ class SettingsRepository(context: Context) {
     const val KEY_START_PAGE = "start_page"
     const val KEY_START_LIBRARY_SECTION = "start_library_section"
     const val KEY_START_PROVIDER = "start_streaming_provider"
+    const val KEY_START_CATEGORY = "start_category"
+    const val KEY_START_TAB = "start_tab"
         const val KEY_THEME = "theme"
         const val KEY_LYRIC_SIZE = "lyric_size"
         const val KEY_LYRIC_GAP = "lyric_gap"

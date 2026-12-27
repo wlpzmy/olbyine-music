@@ -17,6 +17,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
@@ -97,9 +100,10 @@ object DiagnosticLogs {
             }
         }
         scope.launch {
-            while (true) {
-                delay(200)
-                if (state.value.recording) {
+            state.map { it.recording }.distinctUntilChanged().collectLatest { recording ->
+                if (!recording) return@collectLatest
+                while (true) {
+                    delay(200)
                     commands.trySend(Command(action = 3))
                 }
             }

@@ -9,8 +9,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +60,10 @@ class MusicLibraryRepository(private val context: Context) {
     val importProgress: StateFlow<ImportProgress?> = _importProgress.asStateFlow()
     private val _composerScanDone = MutableStateFlow(false)
     val composerScanDone: StateFlow<Boolean> = _composerScanDone.asStateFlow()
+    private val scanSummaryPrefs by lazy { context.getSharedPreferences("scan_summary", Context.MODE_PRIVATE) }
+    private val _lastScanSummary = MutableStateFlow(scanSummaryPrefs.getString("last", null))
+    /** 最近一次目录扫描的对账计数（新增 / 移除 / 保留），常驻设置页并写入 logcat OlbyineScan。 */
+    val lastScanSummary: StateFlow<String?> = _lastScanSummary.asStateFlow()
 
     init {
         scope.launch {
@@ -160,6 +167,30 @@ class MusicLibraryRepository(private val context: Context) {
         runImport(candidates, options)
     }
 
+    data class ReconcileScope(
+        val treeUri: Uri,
+        val treeUriText: String,
+        val rootDocumentId: String,
+        val volumeKey: String,
+        val existingUris: Set<String>,
+    )
+
+    private fun isScopeAccessible(treeUri: Uri, rootDocumentId: String): Boolean {
+        val persisted = runCatching {
+            context.contentResolver.persistedUriPermissions.any { it.uri == treeUri && it.isReadPermission }
+        }.getOrDefault(false)
+        if (!persisted) return false
+        val volume = StorageVolumeCheck.volumeKeyOf(rootDocumentId, treeUri.authority)
+        if (!StorageVolumeCheck.isAvailable(volume, context)) return false
+        return runCatching {
+            context.contentResolver.query(
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocumentId),
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null, null, null,
+            )?.use { it.moveToFirst() } ?: false
+        }.getOrDefault(false)
+    }
+
     suspend fun importFolder(treeUri: Uri, options: ImportOptions = ImportOptions()): ImportReport = withContext(Dispatchers.IO) {
         runCatching {
             context.contentResolver.takePersistableUriPermission(
@@ -169,11 +200,29 @@ class MusicLibraryRepository(private val context: Context) {
         }
         _importProgress.value = ImportProgress(0, 0, "正在扫描文件夹…")
         val errors = mutableListOf<String>()
+        val rootId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+        if (rootId == null || !isScopeAccessible(treeUri, rootId)) {
+            _importProgress.value = null
+            Log.i("OlbyineScan", "扫描跳过：存储卷不可用或文件夹权限已收回，未执行移除对账（保留全部曲库记录）")
+            return@withContext ImportReport(
+                0, 0, listOf("存储卷不可用或文件夹权限已收回，已跳过移除对账（未删除任何曲库记录）"),
+                reconciled = true, retained = mutex.withLock { queryAll().size },
+                deferredRemoval = mutex.withLock { queryAll().size },
+            )
+        }
+        val beforeErrors = errors.size
         val candidates = runCatching { listTree(treeUri, errors) }.getOrElse { error ->
             _importProgress.value = null
             return@withContext ImportReport(0, 0, listOf(error.message ?: "无法访问所选文件夹"))
         }
-        runImport(candidates, options, errors)
+        val scopes = if (errors.size == beforeErrors) listOf(
+            ReconcileScope(
+                treeUri, treeUri.toString(), rootId,
+                StorageVolumeCheck.volumeKeyOf(rootId, treeUri.authority),
+                candidates.map { LibraryScanReconciler.mediaUriKey(it.uri.toString()) }.toSet(),
+            ),
+        ) else emptyList()
+        runImport(candidates, options, errors, reconcileScopes = scopes)
     }
 
     private val folderPrefs by lazy { context.getSharedPreferences("scan_folders", Context.MODE_PRIVATE) }
@@ -238,17 +287,50 @@ class MusicLibraryRepository(private val context: Context) {
         targets.forEach { grantFolder(it.treeUri) }
         _importProgress.value = ImportProgress(0, 0, "正在扫描 ${targets.size} 个文件夹…")
         val errors = mutableListOf<String>()
-        val candidates = targets.flatMap { target ->
-            runCatching { listTree(target.treeUri, errors, target.documentId, target.name) }.getOrElse { error ->
-                errors += (target.name ?: "文件夹") + "：" + (error.message ?: "无法访问")
+        val scopes = mutableListOf<ReconcileScope>()
+        val candidates = mutableListOf<ImportCandidate>()
+        for (target in targets) {
+            val label = target.name ?: "文件夹"
+            val rootId = target.documentId ?: runCatching { DocumentsContract.getTreeDocumentId(target.treeUri) }.getOrNull()
+            if (rootId == null || !isScopeAccessible(target.treeUri, rootId)) {
+                errors += "$label：存储卷不可用或权限已收回，已跳过移除对账（保留记录）"
+                Log.i("OlbyineScan", "跳过移除对账：$label 存储卷不可用或权限已收回")
+                continue
+            }
+            val beforeErrors = errors.size
+            val listed = runCatching { listTree(target.treeUri, errors, target.documentId, target.name) }.getOrElse { error ->
+                errors += "$label：${error.message ?: "无法访问"}"
                 emptyList()
             }
+            if (errors.size != beforeErrors) {
+                errors += "$label：部分子文件夹读取失败，已跳过该范围的移除对账（保留记录）"
+                continue
+            }
+            candidates += listed
+            scopes += ReconcileScope(
+                target.treeUri,
+                target.treeUri.toString(),
+                rootId,
+                StorageVolumeCheck.volumeKeyOf(rootId, target.treeUri.authority),
+                listed.map { LibraryScanReconciler.mediaUriKey(it.uri.toString()) }.toSet(),
+            )
         }
-        if (candidates.isEmpty() && errors.isNotEmpty()) {
+        if (scopes.isEmpty() && errors.isNotEmpty()) {
             _importProgress.value = null
-            return@withContext ImportReport(0, 0, errors)
+            val total = mutex.withLock { queryAll().size }
+            val summary = "扫描完成：新增 0 首 · 移除 0 首 · 保留 $total 首（存储卷不可用/权限收回，已跳过移除对账）"
+            recordScanSummary(summary)
+            return@withContext ImportReport(
+                0, 0, errors, reconciled = true, removed = 0, retained = total, deferredRemoval = total,
+            )
         }
-        runImport(candidates, options, errors)
+        runImport(candidates, options, errors, reconcileScopes = scopes)
+    }
+
+    private fun recordScanSummary(summary: String) {
+        _lastScanSummary.value = summary
+        runCatching { scanSummaryPrefs.edit().putString("last", summary).apply() }
+        Log.i("OlbyineScan", summary)
     }
 
     private fun listTree(treeUri: Uri, errors: MutableList<String>, startId: String? = null, startName: String? = null): List<ImportCandidate> {
@@ -267,17 +349,18 @@ class MusicLibraryRepository(private val context: Context) {
             val (documentId, path) = queue.removeFirst()
             val children = mutableListOf<TreeChild>()
             val listed = runCatching {
-                resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId), projection, null, null, null)
-                    ?.use { cursor ->
-                        while (cursor.moveToNext()) {
-                            children += TreeChild(
-                                id = cursor.getString(0) ?: continue,
-                                name = cursor.getString(1).orEmpty(),
-                                mime = cursor.getString(2).orEmpty(),
-                                size = if (cursor.isNull(3)) 0L else cursor.getLong(3),
-                            )
-                        }
+                val cursor = resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId), projection, null, null, null)
+                    ?: error("无法读取文件夹（空 cursor）")
+                cursor.use { c ->
+                    while (c.moveToNext()) {
+                        children += TreeChild(
+                            id = c.getString(0) ?: continue,
+                            name = c.getString(1).orEmpty(),
+                            mime = c.getString(2).orEmpty(),
+                            size = if (c.isNull(3)) 0L else c.getLong(3),
+                        )
                     }
+                }
             }
             if (listed.isFailure) {
                 errors += "$path：${listed.exceptionOrNull()?.message ?: "无法读取文件夹"}"
@@ -484,6 +567,7 @@ class MusicLibraryRepository(private val context: Context) {
         candidates: List<ImportCandidate>,
         options: ImportOptions,
         errors: MutableList<String> = mutableListOf(),
+        reconcileScopes: List<ReconcileScope> = emptyList(),
     ): ImportReport {
         var skipped = 0
         var filtered = 0
@@ -595,10 +679,112 @@ class MusicLibraryRepository(private val context: Context) {
                 }
             }
             _importProgress.value = ImportProgress(total, total, "正在写入音乐库…")
-            mutex.withLock { refreshLocked() }        } finally {
+            mutex.withLock { refreshLocked() }
+        } finally {
             _importProgress.value = null
         }
-        return ImportReport(importedIds.size, skipped, errors, filtered, importedIds)
+        var removed = 0
+        var retained = mutex.withLock { queryAll().size }
+        var deferred = 0
+        if (reconcileScopes.isNotEmpty()) {
+            _importProgress.value = ImportProgress(0, 0, "正在对账曲库…")
+            try {
+                val result = reconcileMissingTracks(reconcileScopes, errors)
+                removed = result.removed
+                retained = result.retained
+                deferred = result.deferred
+            } finally {
+                _importProgress.value = null
+            }
+            val summary = buildString {
+                append("扫描完成：新增 ${importedIds.size} 首 · 移除 $removed 首 · 保留 $retained 首")
+                if (deferred > 0) append("（$deferred 首因存储卷不可用/状态未知已保留）")
+                if (errors.isNotEmpty()) append(" · ${errors.size} 项读取提示")
+            }
+            recordScanSummary(summary)
+        }
+        return ImportReport(
+            importedIds.size, skipped, errors, filtered, importedIds,
+            reconciled = reconcileScopes.isNotEmpty(), removed = removed, retained = retained, deferredRemoval = deferred,
+        )
+    }
+
+    private data class ReconcileResult(val removed: Int, val retained: Int, val deferred: Int)
+
+    /**
+     * 本地扫描增删对账：只删「数据库记录」，绝不删除用户文件。
+     * 先判存储卷是否可用、根目录权限是否还在、文件是否真不在；任何不确定情况一律保留记录。
+     */
+    private suspend fun reconcileMissingTracks(scopes: List<ReconcileScope>, errors: MutableList<String>): ReconcileResult {
+        val allTracks = mutex.withLock { queryAll() }
+        fun scopeFor(track: Track): ReconcileScope? = scopes.firstOrNull { scope ->
+            LibraryScanReconciler.isTrackInScope(track.uri, scope.treeUriText, scope.rootDocumentId)
+        }
+        val matched = allTracks.mapNotNull { track -> scopeFor(track)?.let { track to it } }
+        if (matched.isEmpty()) return ReconcileResult(0, allTracks.size, 0)
+        // 对账前二次确认：卷仍挂载、授权仍在、根目录仍可查询；不满足的范围整段跳过不删
+        val activeScopes = scopes.filter { scope ->
+            StorageVolumeCheck.isAvailable(scope.volumeKey, context) && isScopeAccessible(scope.treeUri, scope.rootDocumentId)
+        }.toSet()
+        val activeMatched = matched.filter { it.second in activeScopes }
+        val skippedInactive = matched.size - activeMatched.size
+        val volumes = activeScopes.map { it.volumeKey }.filter { StorageVolumeCheck.isAvailable(it, context) }.toSet()
+        val existingUris = activeScopes.flatMap { it.existingUris }.toSet()
+        val items = activeMatched.map { (track, scope) ->
+            ScopedLibraryTrack(track.id, track.title, track.uri, scope.volumeKey)
+        }
+        // 本次各范围均无读取错误（有错的范围不会进入 activeScopes），目录清单权威，直接据此判定已删除记录
+        val plan = LibraryScanReconciler.plan(items, volumes, existingUris) { uri -> probeLocalFile(uri) }
+        if (plan.removeIds.isNotEmpty()) {
+            val removedTitles = activeMatched.filter { it.first.id in plan.removeIds }.map { it.first.title }
+            mutex.withLock {
+                val db = helper.writableDatabase
+                db.beginTransaction()
+                try {
+                    plan.removeIds.chunked(400).forEach { chunk ->
+                        val placeholders = chunk.joinToString(",") { "?" }
+                        // 外键 ON DELETE CASCADE 会同步清掉歌单引用；收藏标记随曲目记录一起删除；文件本体不动
+                        db.delete(TABLE_TRACKS, "$COL_ID IN ($placeholders) AND $COL_STREAMED = 0", chunk.toTypedArray())
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                refreshLocked()
+            }
+            Log.i("OlbyineScan", "移除曲库记录 ${plan.removeIds.size} 首（不删文件）：${removedTitles.joinToString("、")}")
+        }
+        val deferred = plan.skippedUnknown + plan.skippedUnavailableVolume + skippedInactive
+        if (deferred > 0) {
+            Log.i("OlbyineScan", "保留未确认/卷不可用记录 $deferred 首（避免误删）：unknown=${plan.skippedUnknown}, volumeUnavailable=${plan.skippedUnavailableVolume}, scopeInaccessible=$skippedInactive")
+        }
+        val retained = mutex.withLock { queryAll().size }
+        return ReconcileResult(plan.removeIds.size, retained, deferred)
+    }
+
+    private fun probeLocalFile(uriString: String): ScanFileProbe {
+        val raw = uriString.substringBefore("#cue=")
+        if (raw.startsWith("file://")) {
+            val path = runCatching { Uri.parse(raw).path }.getOrNull() ?: return ScanFileProbe.UNKNOWN
+            if (path.startsWith("/storage/emulated/") && !StorageVolumeCheck.isAvailable("primary", context)) return ScanFileProbe.UNKNOWN
+            return if (File(path).exists()) ScanFileProbe.EXISTS else ScanFileProbe.MISSING
+        }
+        if (!raw.startsWith("content://")) return ScanFileProbe.UNKNOWN
+        return try {
+            val uri = Uri.parse(raw)
+            val projection = if (raw.startsWith("content://media/")) {
+                arrayOf(MediaStore.MediaColumns._ID)
+            } else {
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            }
+            val cursor = context.contentResolver.query(uri, projection, null, null, null) ?: return ScanFileProbe.UNKNOWN
+            cursor.use { if (it.moveToFirst()) ScanFileProbe.EXISTS else ScanFileProbe.MISSING }
+        } catch (error: SecurityException) {
+            ScanFileProbe.UNKNOWN
+        } catch (error: Exception) {
+            // DocumentsProvider 对已删除文档会抛 FileNotFoundException（No item at ...，可能被包成 IllegalStateException），这是“确认不存在”
+            if (LibraryScanReconciler.isMissingDocumentError(error)) ScanFileProbe.MISSING else ScanFileProbe.UNKNOWN
+        }
     }
 
     private fun insertTrack(db: SQLiteDatabase, id: String, candidate: ImportCandidate, metadata: Metadata, addedAt: Long) {

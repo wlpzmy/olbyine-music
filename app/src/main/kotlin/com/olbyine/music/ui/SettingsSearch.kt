@@ -36,9 +36,8 @@ internal fun settingsMatchScore(query: String, title: String, vararg rest: Strin
 
 internal val SettingsSearchIndex: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry("Material 3 Expressive（Beta）", "按 Android 17 的 Material 3 Expressive 规范重新绘制界面：分层的容器色、更粗的标题字重、更大的圆角、更舒展的动效，锁屏界面也可随屏幕旋转。仍在测试中，较低版本系统如出现显示异常，关掉即可恢复原样", "实验功能", listOf("DISPLAY")),
-    SettingsSearchEntry("默认启动页", "打开应用时先进入的页面", "启动", listOf("PLAYBACK")),
-    SettingsSearchEntry("默认分类", "进入音乐库时默认显示的分类", "启动", listOf("PLAYBACK")),
-    SettingsSearchEntry("默认流媒体", "启动时自动打开哪个流媒体来源", "启动", listOf("PLAYBACK")),
+    SettingsSearchEntry("默认启动页", "先选大类，再选该大类里的具体标签页（音乐库 / 网易云音乐 / 洛雪音乐 / SoundCloud / Navidrome）；冷启动直达，后台恢复不重置", "启动", listOf("PLAYBACK")),
+    SettingsSearchEntry("默认标签页", "选择启动大类内实际存在的具体标签页，当前大类与标签页会显示在设置项说明里", "启动", listOf("PLAYBACK")),
     SettingsSearchEntry("布局模式", "平板：iPad 式侧边栏导航，横屏时播放页左边控制、右边歌词；手机竖屏也可开启（侧边栏收为图标栏）。自动：窗口够宽（平板、手机横屏）时用平板布局", "布局", listOf("DISPLAY")),
     SettingsSearchEntry("专辑样式", "网格；Cover Flow：封面叠成一摞放在毛玻璃上，滑动翻页；球形：专辑铺在一个可以拖着转的球面上，点正对你的封面打开。单曲列表的「磁贴墙」视图在音乐库右上角的分类与排序菜单里", "布局", listOf("DISPLAY")),
     SettingsSearchEntry("液态玻璃", "底栏与迷你播放器使用透镜折射、色散和高光；关闭时为毛玻璃", "材质", listOf("DISPLAY")),
@@ -96,7 +95,8 @@ internal val SettingsSearchIndex: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry("移动数据音质", "用移动数据播放时使用，可单独压低以省流量；高于曲目可用码率会自动降级", "洛雪音乐", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("默认下载音质", "点下载时会在选择框里预先选中这一项，仍可临时改", "下载", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("洛雪下载音质", "洛雪 / 酷我曲目下载时默认选中这一档；母带 / 全景声 / Hi-Res 需要自定义源声明，不支持时自动逐档降级", "下载", listOf("MUSIC", "ONLINE")),
-    SettingsSearchEntry("同时保存歌词", "下载时把 .lrc 歌词放在同一目录（有翻译时一并写入）", "下载", listOf("MUSIC", "ONLINE")),
+    SettingsSearchEntry("下载时写入歌词", "下载完成时把歌词写入音频标签（MP3 USLT / FLAC LYRICS / M4A ©lyr / WAV ID3），优先保留时间轴；关闭后只写标签与封面；匹配不到歌词不影响下载", "下载", listOf("MUSIC", "ONLINE")),
+    SettingsSearchEntry("同时保存歌词", "下载时另把 .lrc 歌词放在同一目录（有翻译时一并写入）；不影响音频内嵌歌词", "下载", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("同时保存封面", "下载时把专辑封面另存为 .jpg，和音频放在一起（封面本身也会内嵌到音频文件里）", "下载", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("跳过重复下载", "下载过、文件还在的歌不再下载；删掉文件后可以重新下载", "下载", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("重复下载前询问", "下载过的歌再次下载时弹窗询问是否跳过；关闭后直接重新下载", "下载", listOf("MUSIC", "ONLINE")),

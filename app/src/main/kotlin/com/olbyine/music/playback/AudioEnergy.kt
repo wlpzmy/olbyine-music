@@ -1,5 +1,13 @@
 package com.olbyine.music.playback
 
+import android.app.Activity
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Bundle
+import android.os.PowerManager
 import androidx.media3.common.C
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
@@ -27,6 +35,66 @@ object AudioEnergy {
     const val SPECTRUM = 120
     const val SPECTRUM_MIN_HZ = 20f
     const val SPECTRUM_MAX_HZ = 20_000f
+
+    // 节能门控：只有屏幕亮着且应用在前台（或桌面小组件正在动画）时才分析 PCM；
+    // FFT 频谱只在频谱组件真正可见时才算，否则本地/后台播放时每秒 50 次 FFT 纯属白耗电。
+    private const val SPECTRUM_DEMAND_NS = 600_000_000L
+    private const val WIDGET_DEMAND_NS = 1_200_000_000L
+    @Volatile private var screenOn = true
+    @Volatile private var foreground = true
+    @Volatile private var backgroundDemandUntil = 0L
+    @Volatile private var spectrumDemandUntil = 0L
+    private var attached = false
+    private var resumedCount = 0
+
+    fun attach(app: Application) {
+        if (attached) return
+        attached = true
+        screenOn = runCatching { app.getSystemService(PowerManager::class.java)?.isInteractive != false }.getOrDefault(true)
+        runCatching {
+            app.registerReceiver(object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_ON -> screenOn = true
+                        Intent.ACTION_SCREEN_OFF -> screenOn = false
+                    }
+                }
+            }, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            })
+        }
+        app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                resumedCount++
+                foreground = true
+            }
+            override fun onActivityPaused(activity: Activity) {
+                if (resumedCount > 0) resumedCount--
+                foreground = resumedCount > 0
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+    }
+
+    /** 音频线程是否需要分析当前 PCM。息屏/后台且无小组件动画时直接跳过。 */
+    internal fun shouldAnalyze(): Boolean = screenOn && (foreground || System.nanoTime() < backgroundDemandUntil)
+
+    /** 桌面歌词/音乐小组件在后台亮屏动画期间续期，避免频谱/能量停更。 */
+    internal fun noteWidgetDemand() {
+        if (screenOn) backgroundDemandUntil = System.nanoTime() + WIDGET_DEMAND_NS
+    }
+
+    /** 频谱可视化正在绘制时调用；不绘制时跳过 FFT。 */
+    fun noteSpectrumDemand() {
+        spectrumDemandUntil = System.nanoTime() + SPECTRUM_DEMAND_NS
+    }
+
+    internal fun spectrumDemanded(): Boolean = System.nanoTime() < spectrumDemandUntil
 
     /** 第 [index] 个频谱格的中心频率。 */
     fun spectrumHz(index: Float): Float =
@@ -111,7 +179,7 @@ internal class EnergyTapOutput(
     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
         val start = buffer.position()
         val result = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
-        if (enabled) {
+        if (enabled && AudioEnergy.shouldAnalyze()) {
             val end = buffer.position()
             if (end > start) runCatching { analyze(buffer, start, end) }
         }
@@ -120,7 +188,9 @@ internal class EnergyTapOutput(
 
     override fun getPositionUs(): Long {
         val position = super.getPositionUs()
-        if (enabled && position >= 0 && ringSize > 0) publish(position * sampleRate / 1_000_000L)
+        if (enabled && AudioEnergy.shouldAnalyze() && position >= 0 && ringSize > 0) {
+            publish(position * sampleRate / 1_000_000L)
+        }
         return position
     }
 
@@ -176,7 +246,7 @@ internal class EnergyTapOutput(
                     ringBands[b][ringNext] = sqrt(bandSums[b] / chunkCount)
                     bandSums[b] = 0f
                 }
-                spectrumInto(ringSpectrum[ringNext])
+                if (AudioEnergy.spectrumDemanded()) spectrumInto(ringSpectrum[ringNext])
                 ringNext = (ringNext + 1) % RING
                 ringSize = (ringSize + 1).coerceAtMost(RING)
                 chunkSum = 0f
@@ -260,8 +330,10 @@ internal class EnergyTapOutput(
             bandPeaks[b] = max(value, bandPeaks[b] * 0.9993f).coerceAtLeast(0.004f)
             AudioEnergy.bands[b] = (value / bandPeaks[b]).coerceIn(0f, 1f)
         }
-        System.arraycopy(ringSpectrum[heard], 0, AudioEnergy.spectrum, 0, AudioEnergy.SPECTRUM)
-        AudioEnergy.spectrumStamp = System.nanoTime()
+        if (AudioEnergy.spectrumDemanded()) {
+            System.arraycopy(ringSpectrum[heard], 0, AudioEnergy.spectrum, 0, AudioEnergy.SPECTRUM)
+            AudioEnergy.spectrumStamp = System.nanoTime()
+        }
         peak = max(energy, peak * 0.9995f).coerceAtLeast(0.01f)
         val level = (energy / peak).coerceIn(0f, 1f)
         average += (level - average) * 0.04f

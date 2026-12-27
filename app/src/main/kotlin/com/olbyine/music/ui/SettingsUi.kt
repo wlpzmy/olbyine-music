@@ -655,50 +655,28 @@ private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickB
         )
     }
     SettingsGroup("界面风格") { StylePicker(settings.uiStyle, viewModel::setUiStyle) }
+    val startTarget = com.olbyine.music.data.StartPageCatalog.resolve(settings.startCategory, settings.startTab)
+    val startSummary = com.olbyine.music.data.StartPageCatalog.summary(startTarget.category, startTarget.tab)
+    val startCategory = com.olbyine.music.data.StartPageCatalog.categoryOf(startTarget.category)!!
     SettingsGroup("启动") {
         ChoiceRow(
-            Icons.Rounded.Home, "默认启动页", "打开应用时先进入的页面",
-            listOf("library" to "音乐库", "streaming" to "流媒体"), settings.startPage, viewModel::setStartPage,
-        )
-        androidx.compose.animation.AnimatedVisibility(
-            visible = settings.startPage == "library",
-            enter = fadeIn(tween(OlbyineTokens.Motion.standardMs)) + expandVertically(tween(240, easing = OlbyineTokens.Motion.easeOut)),
-            exit = fadeOut(tween(OlbyineTokens.Motion.quickMs)) + shrinkVertically(tween(200, easing = OlbyineTokens.Motion.easeOut)),
-        ) {
-            Column {
-                GroupDivider()
-                ChoiceRow(
-                    Icons.Rounded.LibraryMusic, "默认分类", "进入音乐库时默认显示的分类",
-                    listOf(
-                        "ALL" to "全部歌曲",
-                        "FAVORITES" to "收藏",
-                        "ALBUMS" to "专辑",
-                        "COMPOSERS" to "作曲人",
-                        "FOLDERS" to "文件夹",
-                        "PLAYLISTS" to "歌单",
-                    ),
-                    settings.startLibrarySection, viewModel::setStartLibrarySection,
-                )
-            }
+            Icons.Rounded.Home,
+            "默认启动页",
+            "当前：$startSummary。先选大类，再选该大类里的具体标签页；冷启动直达所选标签页，从后台恢复不重置当前页面。",
+            com.olbyine.music.data.StartPageCatalog.CATEGORIES.map { it.id to it.label },
+            startTarget.category,
+        ) { picked ->
+            viewModel.setStartDestination(picked, com.olbyine.music.data.StartPageCatalog.defaultTab(picked))
         }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = settings.startPage == "streaming",
-            enter = fadeIn(tween(OlbyineTokens.Motion.standardMs)) + expandVertically(tween(240, easing = OlbyineTokens.Motion.easeOut)),
-            exit = fadeOut(tween(OlbyineTokens.Motion.quickMs)) + shrinkVertically(tween(200, easing = OlbyineTokens.Motion.easeOut)),
-        ) {
-            Column {
-                GroupDivider()
-                ChoiceRow(
-                    Icons.Rounded.Cloud, "默认流媒体", "启动时自动打开哪个流媒体来源",
-                    listOf(
-                        "netease" to "网易云",
-                        "kuwo" to "洛雪",
-                        "soundcloud" to "SoundCloud",
-                        "navidrome" to "Navidrome",
-                    ),
-                    settings.startStreamingProvider, viewModel::setStartStreamingProvider,
-                )
-            }
+        GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.ViewCarousel,
+            "默认标签页",
+            "当前所属大类：${startCategory.label}；当前：$startSummary。以下为「${startCategory.label}」实际存在的全部标签页；切换大类后默认落到该大类默认标签页。",
+            startCategory.tabs.map { it.id to it.label },
+            startTarget.tab,
+        ) { picked ->
+            viewModel.setStartDestination(startTarget.category, picked)
         }
     }
     SettingsGroup("布局") {
@@ -1226,6 +1204,7 @@ private fun EqualizerPage(state: MainUiState, viewModel: MainViewModel) {
 @Composable
 private fun LibrarySettingsPage(state: MainUiState, viewModel: MainViewModel) {
     val settings = state.settings
+    val scanSummary by viewModel.lastScanSummary.collectAsState()
     SettingsGroup("导入") {
         ChoiceRow(
             Icons.Rounded.Timer, "跳过短音频", "导入时不收录比这更短的音频（铃声、提示音、语音）。视频文件始终会被跳过",
@@ -1243,6 +1222,13 @@ private fun LibrarySettingsPage(state: MainUiState, viewModel: MainViewModel) {
         LinkRow(Icons.Rounded.Refresh, "重新扫描曲目信息", "重新读取曲目号、碟号、年份、专辑艺人与音频格式，修正专辑内的歌曲顺序", viewModel::rescanLibraryTags)
         GroupDivider()
         LinkRow(Icons.Rounded.Image, "补全全部封面与信息", "为整个曲库中缺少封面或信息的歌曲在线补全", viewModel::completeLibraryMetadata)
+        GroupDivider()
+        LinkRow(
+            Icons.Rounded.FolderOpen,
+            "本地扫描对账",
+            scanSummary ?: "扫描文件夹自动增删对账：文件已不存在的曲库记录会移除（只删记录、不删文件）；计数：新增 0 · 移除 0 · 保留 0",
+            onClick = {},
+        )
     }
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
     var coverBytes by remember { mutableStateOf<Long?>(null) }
@@ -1291,7 +1277,13 @@ private fun DownloadFileNamePage(state: MainUiState, viewModel: MainViewModel) {
     val format = com.olbyine.music.data.DownloadFileNameFormat
     val modules = format.normalizeModules(settings.downloadFileNameModules)
     val separator = format.normalizeSeparator(settings.downloadFileNameSeparator)
-    val sample = format.SAMPLE_FIELDS
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val app = context.applicationContext as com.olbyine.music.OlbyineApplication
+    val importedSources = app.lxScripts.all()
+    val previewSource = importedSources.firstOrNull()?.let { script ->
+        com.olbyine.music.data.SourceShortNames.effective(script.name, script.shortName) to script.name
+    }
+    val sample = format.SAMPLE_FIELDS.copy(sourceShortName = previewSource?.first ?: "示例源")
     val preview = format.buildFileName(sample, modules, separator, "flac")
     val summary = format.summary(modules, separator)
     val haptics = rememberHaptics()
@@ -1307,7 +1299,9 @@ private fun DownloadFileNamePage(state: MainUiState, viewModel: MainViewModel) {
             Spacer(Modifier.height(6.dp))
             Text(
                 "其余示例字段：专辑 ${sample.album} · 专辑艺人 ${sample.albumArtist} · 音质 ${format.qualityLabel(sample.quality)} · " +
-                    "来源 ${sample.source} · 年份 ${sample.year} · 曲号 ${sample.trackNumber}",
+                    "采样率 ${format.formatSampleRateHz(sample.sampleRateHz)} · 音源简称 ${sample.sourceShortName}" +
+                    (previewSource?.let { "（${it.second}）" } ?: "（尚未导入音源，下载时拿不到音源信息会整段跳过）") +
+                    " · 来源平台 ${sample.source} · 年份 ${sample.year} · 曲号 ${sample.trackNumber}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1438,6 +1432,7 @@ private fun DownloadFileNamePage(state: MainUiState, viewModel: MainViewModel) {
     }
     Note("年份 / 曲号：只有曲目或下载源提供对应字段时才会出现在文件名里；网易云搜索歌曲和酷我内置搜索曲目目前拿不到这两个字段，会自动跳过，不写入假数据。预览里的年份 / 曲号等只是演示样例，不代表歌曲真实信息；播放页里带年份 / 曲号的本地曲目下载时可正常使用。")
     Note("多位歌手在文件名里统一用顿号「、」连接；下载写入音频的歌手标签也按同一规则整理，单个歌手不变。")
+    Note("采样率取下载完成后解析实际文件头得到的真实值，不按音质档位猜；统一显示为 kHz（44.1kHz / 48kHz / 96kHz / 192kHz / 352.8kHz / 384kHz / 768kHz / DSD 2822.4kHz），整数 kHz 不带小数，非整数保留一位小数；拿不到采样率时该模块整段跳过，不会留下多余分隔符。")
     Note("同名文件已存在时自动追加 (1)、(2)…，不会覆盖旧文件；修改格式只影响之后的下载，不会重命名旧文件。")
 }
 
@@ -1525,10 +1520,112 @@ private fun OnlineSettingsPage(
         )
     }
     SettingsGroup("下载") {
+        val downloaderContext = androidx.compose.ui.platform.LocalContext.current
+        var downloaderPickerOpen by remember { mutableStateOf(false) }
+        var downloaderRefresh by remember { mutableStateOf(0) }
+        var relayDialogOpen by remember { mutableStateOf(false) }
+        val downloaderCandidates = remember(downloaderContext, settings.externalDownloaderPackage, downloaderRefresh) {
+            com.olbyine.music.data.ExternalDownloader.candidates(downloaderContext)
+        }
+        val selectedToolPackage = settings.externalDownloaderPackage
+        val selectedToolValid = selectedToolPackage.isNotBlank() &&
+            downloaderCandidates.any { it.packageName == selectedToolPackage }
+        ChoiceRow(
+            Icons.Rounded.FileDownload,
+            "下载方式",
+            "当前：${com.olbyine.music.data.DownloadMethod.label(settings.downloadMethod)}。每次询问＝先弹最佳直链结果页；软件内下载＝直接下载；复制直链＝找到后自动复制；唤醒外部下载器＝交给已选下载工具",
+            com.olbyine.music.data.DownloadMethod.OPTIONS,
+            com.olbyine.music.data.DownloadMethod.normalize(settings.downloadMethod),
+            viewModel::setDownloadMethod,
+        )
+        GroupDivider()
+        SettingSwitch(
+            Icons.Rounded.FileDownload,
+            "全音源全平台搜索",
+            "默认开启：导入过的音源全部参与（未启用的只在本次查找临时加载，结束恢复原状态、不改启用设置），按音源×平台并发扫描取最高音质；关闭后只查已启用音源。",
+            settings.allSourcesSearch,
+            viewModel::setAllSourcesSearch,
+        )
+        GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.FileDownload,
+            "下载线程数",
+            "软件内下载的分段并发线程数（默认 16）。16-32 已能跑满速度；再多只增加请求数，不建议超过 32",
+            listOf("1" to "1", "4" to "4", "8" to "8", "16" to "16（默认）", "32" to "32"),
+            settings.downloadThreads.toString(),
+            { viewModel.setDownloadThreads(it.toIntOrNull() ?: 16) },
+        )
+        GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.FileDownload,
+            "同时下载任务数",
+            "同时进行的下载任务上限（1-4，默认 2）",
+            listOf("1" to "1", "2" to "2（默认）", "3" to "3", "4" to "4"),
+            settings.downloadConcurrentTasks.toString(),
+            { viewModel.setDownloadConcurrentTasks(it.toIntOrNull() ?: 2) },
+        )
+        GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.Cloud,
+            "下载路线",
+            "自动＝有加速直链时走中继，否则直连；直连＝始终源站；加速＝优先中继加速直链（失败会回退原始直连）",
+            listOf("auto" to "自动（默认）", "direct" to "直连源站", "relay" to "加速直链优先"),
+            settings.downloadRoute,
+            viewModel::setDownloadRoute,
+        )
+        if (com.olbyine.music.data.DownloadMethod.normalize(settings.downloadMethod) == com.olbyine.music.data.DownloadMethod.EXTERNAL) {
+            GroupDivider()
+            LinkRow(
+                Icons.Rounded.Apps,
+                "选择下载工具",
+                when {
+                    selectedToolPackage.isBlank() -> "未选择（点击选择已安装且能接收下载链接的应用）"
+                    !selectedToolValid -> "已失效：之前选择的「${settings.externalDownloaderLabel.ifBlank { selectedToolPackage }}」已卸载或不接收链接，请点击重选"
+                    else -> "当前：${settings.externalDownloaderLabel.ifBlank { selectedToolPackage }}（点击可重选或清除）"
+                },
+            ) { downloaderPickerOpen = true }
+            if (downloaderPickerOpen) {
+                DownloaderPickerDialog(
+                    title = "选择下载工具",
+                    message = "只列出已安装、能接收 http/https 下载链接的应用；浏览器类排在后面。选择会记住，重启不丢。",
+                    selectedPackage = selectedToolPackage,
+                    onPick = { app ->
+                        viewModel.setExternalDownloader(app.packageName, app.label)
+                        downloaderRefresh++
+                        downloaderPickerOpen = false
+                    },
+                    onClear = {
+                        viewModel.clearExternalDownloader()
+                        downloaderRefresh++
+                    },
+                    onCancel = { downloaderPickerOpen = false },
+                )
+            }
+        }
+        GroupDivider()
+        LinkRow(
+            Icons.Rounded.Cloud,
+            "加速中继（Cloudflare Worker）",
+            if (com.olbyine.music.data.BestLinkRelay.isConfigured(settings.relayBaseUrl, settings.relaySecret))
+                "已配置：${settings.relayBaseUrl}（点此修改地址 / 密钥；加速直链只给本机短时效签名，不暴露源站请求头）"
+            else "未配置：部署 Worker 后在此填中继地址与共享密钥，即可在结果页并列显示加速直链；默认留空，不自动部署",
+        ) { relayDialogOpen = true }
+        if (relayDialogOpen) {
+            RelayConfigDialog(
+                initialBase = settings.relayBaseUrl,
+                initialSecret = settings.relaySecret,
+                onDismiss = { relayDialogOpen = false },
+                onSave = { base, secret ->
+                    viewModel.setRelayConfig(base, secret)
+                    relayDialogOpen = false
+                },
+            )
+        }
+        GroupDivider()
         ChoiceRow(
             Icons.Rounded.FileDownload,
             "默认下载音质",
-            "点下载时会在选择框里预先选中这一项，仍可临时改",
+            "「软件内下载」方式以及批量下载使用的默认音质；自定义源/账号不支持时会自动降级",
             NeteaseClient.QUALITIES,
             settings.neteaseDownloadQuality,
             viewModel::setNeteaseDownloadQuality,
@@ -1545,8 +1642,16 @@ private fun OnlineSettingsPage(
         GroupDivider()
         SettingSwitch(
             Icons.Rounded.Lyrics,
+            "下载时写入歌词",
+            "默认开启：下载完成时把带时间轴的 LRC 歌词写入音频标签（MP3 USLT / FLAC LYRICS / M4A ©lyr / WAV ID3）；拿不到带时间轴歌词时写入纯文本，匹配不到歌词不影响下载。关闭后只写标签与封面",
+            settings.downloadEmbedLyrics,
+            viewModel::setDownloadEmbedLyrics,
+        )
+        GroupDivider()
+        SettingSwitch(
+            Icons.Rounded.Lyrics,
             "同时保存歌词",
-            "下载时把 .lrc 歌词放在同一目录（有翻译时一并写入）",
+            "下载时另把 .lrc 歌词放在同一目录（有翻译时一并写入）；不影响音频内嵌歌词",
             settings.neteaseDownloadLyrics,
             viewModel::setNeteaseDownloadLyrics,
         )
@@ -2975,6 +3080,40 @@ private fun StorefrontRow(selected: String, onSelect: (String) -> Unit) {
             listOf("cn" to "中国大陆", "tw" to "台湾", "hk" to "香港", "us" to "美国", "jp" to "日本").forEach { (code, label) ->
                 SourceChip(label, selected = selected == code) { onSelect(code) }
             }
+        }
+    }
+}
+
+@Composable
+private fun RelayConfigDialog(
+    initialBase: String,
+    initialSecret: String,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
+    var base by remember { mutableStateOf(initialBase) }
+    var secret by remember { mutableStateOf(initialSecret) }
+    OlbyineDialog(
+        onDismissRequest = onDismiss,
+        title = "加速中继（Cloudflare Worker）",
+        confirmButton = {
+            GlassTextButton(onClick = { onSave(base.trim().trimEnd('/'), secret.trim()) }) { Text("保存") }
+        },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
+    ) {
+        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+            Text(
+                "中继地址示例：https://你的-worker.workers.dev；共享密钥需与 Worker 的 RELAY_SECRET 一致（至少 16 位）。\n" +
+                    "加速直链在本机用密钥加密目标直链、源站请求头、建议文件名和过期时间（默认 10 分钟），" +
+                    "Worker 校验失败或过期直接拒绝、不回源。密钥只保存在本机设置里，不写日志、不外传。\n" +
+                    "不填也能正常下原始直链；填好后结果页会并列显示「原始直链」和「加速直链（推荐）」。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            OlbyineTextField(base, { base = it }, "Worker 地址，如 https://xxx.workers.dev")
+            Spacer(Modifier.height(8.dp))
+            OlbyineTextField(secret, { secret = it }, "共享密钥（RELAY_SECRET，至少 16 位）", password = true)
         }
     }
 }

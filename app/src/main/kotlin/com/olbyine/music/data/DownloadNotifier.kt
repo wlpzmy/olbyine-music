@@ -28,7 +28,7 @@ class DownloadNotifier(private val context: Context) {
         val percent = if (total > 0L) ((written * 100) / total).toInt().coerceIn(0, 100) else -1
         val finishing = total > 0L && written >= total
         val text = when {
-            finishing -> "正在写入标签与封面…"
+            finishing -> "正在写入标签、封面与歌词…"
             percent >= 0 -> "$percent% · ${formatSize(written)} / ${formatSize(total)}"
             else -> formatSize(written)
         }

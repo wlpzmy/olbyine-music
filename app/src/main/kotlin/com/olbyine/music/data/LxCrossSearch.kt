@@ -26,6 +26,7 @@ data class PlatformTrack(
     val coverUrl: String? = null,
     val albumCode: String = "",
     val albumId: Long = 0L,
+    val copyrightId: String = "",
 )
 
 /**
@@ -35,7 +36,7 @@ data class PlatformTrack(
  */
 object LxCrossSearch {
     private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-    private const val MAX_DURATION_DIFF_MS = 12_000L
+    private const val MAX_DURATION_DIFF_MS = SongMatch.MAX_DURATION_DIFF_MS
 
     private val client by lazy {
         OkHttpClient.Builder()
@@ -88,6 +89,80 @@ object LxCrossSearch {
         result
     }
 
+    /**
+     * 单平台用「歌名 + 歌手」搜同一首歌；失败/超时由调用方 (BestLinkCore) 分别标注并跳过。
+     * status: matched / no_match；异常直接抛给调用方记为 error。
+     */
+    suspend fun searchPlatform(app: OlbyineApplication, platform: String, task: LxDownloadTask): PlatformSearchOutcome {
+        val keyword = "${task.title} ${task.artist}".trim()
+        if (keyword.isBlank()) return PlatformSearchOutcome(platform, null, "no_match", "歌名与歌手为空")
+        val songs = LxPlatformSearch.searchSongs(app, platform, keyword, 15)
+        if (songs.isEmpty()) return PlatformSearchOutcome(platform, null, "no_match", "搜索接口返回 0 条")
+        val matched = songs.filter { song ->
+            SongMatch.isSameSong(
+                title = task.title,
+                artist = task.artist,
+                durationMs = task.durationMs,
+                candidateTitle = song.title,
+                candidateArtist = song.artist,
+                candidateDurationMs = song.durationMs,
+            )
+        }.maxByOrNull { song ->
+            val sameTitle = if (SongMatch.normalizeTitle(song.title) == SongMatch.normalizeTitle(task.title)) 100 else 0
+            val dur = if (task.durationMs > 0L && song.durationMs > 0L) {
+                (100 - kotlin.math.abs(task.durationMs - song.durationMs) / 1000L).coerceAtLeast(0L).toInt()
+            } else 0
+            sameTitle + dur
+        } ?: return PlatformSearchOutcome(platform, null, "no_match", "返回 ${songs.size} 条，均不符合歌名/歌手/版本/时长")
+        val (contentId, copyrightId) = if (platform == "mg") {
+            matched.code.substringBefore('|') to matched.code.substringAfter('|', "")
+        } else "" to ""
+        val code = when (platform) {
+            "tx", "kg" -> matched.code
+            "mg" -> contentId
+            else -> matched.id.toString()
+        }
+        val track = PlatformTrack(
+            key = platform,
+            numericId = matched.id,
+            code = code,
+            title = matched.title,
+            artist = matched.artist,
+            album = matched.album,
+            durationMs = matched.durationMs,
+            coverUrl = matched.coverUrl,
+            albumId = matched.albumId,
+            copyrightId = copyrightId,
+        )
+        return PlatformSearchOutcome(platform, track.toLinkTrack(), "matched", "命中 ${matched.title} - ${matched.artist}")
+    }
+
+    fun PlatformTrack.toLinkTrack(): LinkTrack = LinkTrack(
+        platform = key,
+        id = numericId.toString(),
+        code = code,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+        albumId = albumId,
+        albumCode = albumCode,
+        copyrightId = copyrightId,
+    )
+
+    fun LinkTrack.toPlatformTrack(): PlatformTrack = PlatformTrack(
+        key = platform,
+        numericId = id.toLongOrNull() ?: 0L,
+        code = code.ifBlank { id },
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+        albumCode = albumCode,
+        albumId = albumId,
+        copyrightId = copyrightId,
+    )
+
     /** musicInfo 按各平台洛雪自定义源约定拼装 */
     fun musicInfo(track: PlatformTrack, fallback: LxDownloadTask): JSONObject {
         val interval = LxUrlResolver.lxInterval(track.durationMs.takeIf { it > 0L } ?: fallback.durationMs)
@@ -128,6 +203,22 @@ object LxCrossSearch {
                 .put("albumId", track.albumId.toString())
                 .put("interval", interval)
                 .put("_interval", interval)
+            "mg" -> {
+                val contentId = track.code.substringBefore('|').ifBlank { track.numericId.toString() }
+                val copyrightId = track.copyrightId.ifBlank { track.code.substringAfter('|', "") }
+                JSONObject()
+                    .put("source", "mg")
+                    .put("songmid", contentId)
+                    .put("songId", contentId)
+                    .put("contentId", contentId)
+                    .put("copyrightId", copyrightId)
+                    .put("id", "mg_$contentId")
+                    .put("name", name)
+                    .put("singer", singer)
+                    .put("albumName", album)
+                    .put("interval", interval)
+                    .put("meta", JSONObject().put("songId", contentId).put("contentId", contentId).put("copyrightId", copyrightId))
+            }
             else -> JSONObject()
                 .put("source", "kw")
                 .put("songmid", track.numericId.toString())
@@ -219,34 +310,17 @@ object LxCrossSearch {
 
     // ---------- 同名同歌手判定 ----------
 
-    private val VERSION_WORDS = listOf("live", "现场", "伴奏", "纯音乐", "remix", "dj", "cover", "翻唱", "哼唱", "片段", "铃声")
+    private fun normalizeTitle(raw: String): String = SongMatch.normalizeTitle(raw)
 
-    private fun normalizeTitle(raw: String): String {
-        val lower = raw.lowercase(Locale.ROOT)
-        val stripped = lower.replace(Regex("[（(【\\[].*?[)）】\\]]"), "")
-        return stripped.replace(Regex("[\\s\\p{Punct}·・、，,。.!！?？'\"“”‘’《》<>-]"), "")
-    }
-
-    private fun artistTokens(raw: String): Set<String> =
-        raw.lowercase(Locale.ROOT).split(Regex("[/、,，&＆\\s]+")).map { it.trim() }.filter { it.length >= 1 }.toSet()
-
-    private fun isSameSong(task: LxDownloadTask, candidate: PlatformTrack): Boolean {
-        val a = normalizeTitle(candidate.title)
-        val b = normalizeTitle(task.title)
-        if (a.isBlank() || b.isBlank()) return false
-        val titleOk = a == b || ((a.contains(b) || b.contains(a)) && kotlin.math.abs(a.length - b.length) <= 3)
-        if (!titleOk) return false
-        val originalHasVersion = VERSION_WORDS.any { task.title.lowercase(Locale.ROOT).contains(it) }
-        if (!originalHasVersion && VERSION_WORDS.any { candidate.title.lowercase(Locale.ROOT).contains(it) }) return false
-        val artistOk = artistTokens(candidate.artist).any { token ->
-            artistTokens(task.artist).any { other -> token.contains(other) || other.contains(token) }
-        }
-        if (!artistOk) return false
-        if (task.durationMs > 0L && candidate.durationMs > 0L &&
-            kotlin.math.abs(task.durationMs - candidate.durationMs) > MAX_DURATION_DIFF_MS
-        ) return false
-        return true
-    }
+    private fun isSameSong(task: LxDownloadTask, candidate: PlatformTrack): Boolean =
+        SongMatch.isSameSong(
+            title = task.title,
+            artist = task.artist,
+            durationMs = task.durationMs,
+            candidateTitle = candidate.title,
+            candidateArtist = candidate.artist,
+            candidateDurationMs = candidate.durationMs,
+        )
 
     private fun score(task: LxDownloadTask, candidate: PlatformTrack): Int {
         val sameTitle = if (normalizeTitle(candidate.title) == normalizeTitle(task.title)) 100 else 0

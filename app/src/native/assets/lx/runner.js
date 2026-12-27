@@ -409,9 +409,19 @@
     try { info = JSON.parse(musicInfoJson); } catch (e) { info = {}; }
     Promise.resolve()
       .then(function () { return handler({ source: source, action: 'musicUrl', info: { type: type, musicInfo: info } }); })
-      .then(function (url) {
-        if (typeof url === 'string' && url) OlbyineLx.resolve(callId, url);
-        else OlbyineLx.reject(callId, '脚本没有返回播放地址');
+      .then(function (res) {
+        var url = typeof res === 'string' ? res : (res && res.url) || '';
+        if (url && /^https?:/i.test(String(url))) {
+          var headers = {};
+          if (res && typeof res === 'object' && res.headers && typeof res.headers === 'object') {
+            headers = res.headers;
+          }
+          if (typeof OlbyineLx.resolveHeaders === 'function') {
+            OlbyineLx.resolveHeaders(callId, String(url), JSON.stringify(headers));
+          } else {
+            OlbyineLx.resolve(callId, String(url));
+          }
+        } else OlbyineLx.reject(callId, '脚本没有返回播放地址');
       })
       .catch(function (err) { OlbyineLx.reject(callId, (err && err.message) || String(err)); });
   };

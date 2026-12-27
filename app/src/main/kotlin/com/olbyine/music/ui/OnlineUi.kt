@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileDownloadDone
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -136,6 +137,7 @@ import com.olbyine.music.data.HapticArea
 import com.olbyine.music.data.NeteasePlaylistSummary
 import com.olbyine.music.data.NeteaseSong
 import com.olbyine.music.data.QrLoginState
+import com.olbyine.music.data.StartPageCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -223,8 +225,26 @@ private fun NeteaseHome(
     onOnlinePlayback: (Boolean) -> Unit,
     onSignOut: () -> Unit,
 ) {
-    var tab by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(NeteaseTab.MINE) }
     val tabs = rememberNeteaseTabs()
+    val startup = LocalStartupUiRequest.current?.takeIf { it.category == StartPageCatalog.NETEASE }
+    val startupResolved = remember(startup, state.account, tabs) {
+        startup?.let {
+            StartPageCatalog.resolveAvailable(
+                StartPageCatalog.NETEASE,
+                it.tab,
+                signedIn = state.account != null,
+                hiddenTabs = NeteaseTabPrefs.hidden,
+            )
+        }
+    }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(
+            startupResolved?.tab?.let { id -> NeteaseTab.entries.firstOrNull { it.name == id } } ?: NeteaseTab.MINE,
+        )
+    }
+    LaunchedEffect(Unit) {
+        startupResolved?.message?.let { message -> startup?.onFallback?.invoke(message) }
+    }
     if (tab !in tabs) tab = NeteaseTab.MINE
     val haptics = rememberHaptics()
     // 顶栏浮在内容上，内容滚到顶栏下面时逐级变模糊，不再在顶栏下沿一刀切
@@ -1225,6 +1245,7 @@ internal fun NeteasePlaylistPage(
             val lxFallback = LocalLxNeteaseFallback.current
             val playable = local || (onlinePlayback && !song.unavailable) || lxFallback
             val current = currentTrackId != null && (currentTrackId == NeteaseSong.trackId(song.id) || currentTrackId == state.localMatches[song.id])
+            var rowMenu by remember(song.id) { mutableStateOf(false) }
             val highlight by androidx.compose.animation.animateColorAsState(
                 if (current) MaterialTheme.colorScheme.primary.copy(alpha = .08f) else Color.Transparent, tween(OlbyineTokens.Motion.standardMs), label = "row-current",
             )
@@ -1317,39 +1338,28 @@ internal fun NeteasePlaylistPage(
                             size = 40.dp, iconSize = 19.dp, tint = MaterialTheme.colorScheme.primary)
                     }
                 }
-                LocalNeteaseComments.current?.let { openComments ->
-                    GhostIconButton(Icons.Rounded.ChatBubbleOutline, "评论", { openComments(song.id, song.title) }, size = 40.dp, iconSize = 19.dp,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                LocalPlayNextTrack.current?.let { next ->
-                    GhostIconButton(
-                        Icons.AutoMirrored.Rounded.PlaylistPlay,
-                        "下一首播放",
-                        { haptics.tick(HapticArea.MENUS); next(song.toTrack()) },
-                        size = 40.dp,
-                        iconSize = 19.dp,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 val downloadState = LocalNeteaseDownloads.current[song.id]
-                when {
-                    downloadState?.done == true -> StyledIcon(
-                        Icons.Rounded.FileDownloadDone, "已下载", Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    downloadState != null && !downloadState.failed -> Box(
-                        Modifier.size(40.dp), contentAlignment = Alignment.Center,
-                    ) {
-                        androidx.compose.material3.CircularProgressIndicator(
-                            progress = { if (downloadState.progress > 0f) downloadState.progress else 0.05f },
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    }
-                    else -> Unit
-                }
+                val download = LocalNeteaseDownload.current
+                if (download != null) DownloadInlinePill(downloadState, { download(song) })
+                val like = LocalNeteaseLike.current
+                val comments = LocalNeteaseComments.current
+                val next = LocalPlayNextTrack.current
                 val liked = song.id in state.liked
                 NeteaseSongHeart(song, liked, onToggle = { onLike(song.id) })
+                if (comments != null || next != null) {
+                    Box {
+                        GhostIconButton(Icons.Rounded.MoreVert, "更多操作", { rowMenu = true }, size = 40.dp, iconSize = 20.dp,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OlbyineDropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
+                            if (next != null) {
+                                GlassMenuItem("下一首播放", { rowMenu = false; haptics.tick(HapticArea.MENUS); next(song.toTrack()) }, icon = Icons.AutoMirrored.Rounded.PlaylistPlay)
+                            }
+                            if (comments != null) {
+                                GlassMenuItem("评论", { rowMenu = false; comments(song.id, song.title) }, icon = Icons.Rounded.ChatBubbleOutline)
+                            }
+                        }
+                    }
+                }
             }
         }
         if (state.songsPartial) item(key = "more") {

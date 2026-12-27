@@ -107,6 +107,7 @@ import com.olbyine.music.data.ScSelection
 import com.olbyine.music.data.ScTrack
 import com.olbyine.music.data.ScUser
 import com.olbyine.music.data.SoundCloudClient
+import com.olbyine.music.data.StartPageCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -165,7 +166,24 @@ internal fun SoundCloudScreen(
     onRevealHandled: () -> Unit = {},
 ) {
     val account by client.account.collectAsState()
-    var tab by rememberSaveable { mutableStateOf(ScTab.DISCOVER) }
+    val startup = LocalStartupUiRequest.current?.takeIf { it.category == StartPageCatalog.SOUNDCLOUD }
+    val startupResolved = remember(startup, account) {
+        startup?.let {
+            StartPageCatalog.resolveAvailable(
+                StartPageCatalog.SOUNDCLOUD,
+                it.tab,
+                signedIn = account != null,
+            )
+        }
+    }
+    var tab by rememberSaveable {
+        mutableStateOf(
+            startupResolved?.tab?.let { id -> ScTab.entries.firstOrNull { it.name == id } } ?: ScTab.DISCOVER,
+        )
+    }
+    LaunchedEffect(Unit) {
+        startupResolved?.message?.let { message -> startup?.onFallback?.invoke(message) }
+    }
     val routes = rememberPageStack<ScRoute>()
     var searchSeed by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(searchRequest) {
@@ -182,9 +200,11 @@ internal fun SoundCloudScreen(
     }
     var pendingRevealTrack by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(revealUser, revealPlaylist, revealTrackId) {
-        tab = ScTab.DISCOVER
         val playlist = revealPlaylist
         val user = revealUser
+        // 没有任何外部直达请求时不要重置标签页，否则冷启动选定的标签页会被冲回「发现」
+        if (playlist == null && user == null && revealTrackId == null) return@LaunchedEffect
+        tab = ScTab.DISCOVER
         if (playlist != null) {
             routes.clear()
             pendingRevealTrack = revealTrackId

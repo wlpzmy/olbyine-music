@@ -51,6 +51,7 @@ object LxPlatformSearch {
     const val WY = "wy"
     const val TX = "tx"
     const val KG = "kg"
+    const val MG = "mg"
 
     val PLATFORMS = listOf(
         KW to "酷我",
@@ -120,9 +121,10 @@ object LxPlatformSearch {
         withContext(Dispatchers.IO) {
             if (keyword.isBlank()) return@withContext emptyList()
             when (platform) {
-                WY -> runCatching { app.netease.search(keyword, 1).songs.take(limit) }.getOrDefault(emptyList()).map { it.toLxSong() }
-                TX -> runCatching { qqSongs(keyword, limit) }.getOrDefault(emptyList())
-                KG -> runCatching { kugouSongs(keyword, limit) }.getOrDefault(emptyList())
+                WY -> app.netease.search(keyword, 1).songs.take(limit).map { it.toLxSong() }
+                TX -> qqSongs(keyword, limit)
+                KG -> kugouSongs(keyword, limit)
+                MG -> miguSongs(keyword, limit)
                 else -> app.kuwo.search(keyword, 0, limit)
             }
         }
@@ -273,6 +275,46 @@ object LxPlatformSearch {
         albumId = albumId,
         source = WY,
     )
+
+    // ---------- 咪咕（仅用于最佳直链的跨平台查找，不暴露到普通搜索页） ----------
+
+    /** 咪咕搜索接口：返回 contentId + copyrightId，供自定义源 musicInfo 使用；时长接口不返回，按 0 交给匹配时跳过时长。 */
+    fun miguSongs(keyword: String, limit: Int): List<KuwoSong> {
+        val searchSwitch = JSONObject()
+            .put("song", 1).put("album", 0).put("singer", 0)
+            .put("tagSong", 0).put("mvSong", 0).put("bestShow", 0)
+        val url = "https://c.musicapp.migu.cn/v1.0/content/search_all.do?text=${encode(keyword)}&pageNo=1&pageSize=$limit" +
+            "&isCopyright=1&sort=1&searchSwitch=${encode(searchSwitch.toString())}"
+        val body = get(url, mapOf(
+            "Referer" to "https://servicewechat.com/",
+            "channel" to "0140210",
+        ))
+        val rows = JSONObject(body).optJSONObject("songResultData")?.optJSONArray("result") ?: return emptyList()
+        val out = ArrayList<KuwoSong>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val contentId = row.optString("contentId").takeIf { it.isNotBlank() } ?: continue
+            val copyrightId = row.optString("copyrightId")
+            val singers = row.optJSONArray("singers") ?: JSONArray()
+            val artist = (0 until singers.length())
+                .mapNotNull { singers.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
+                .joinToString("、")
+            val album = row.optJSONArray("albums")?.optJSONObject(0)?.optString("name").orEmpty()
+            val cover = row.optJSONArray("imgItems")?.optJSONObject(0)?.optString("img")?.takeIf { it.startsWith("http") }
+            out += KuwoSong(
+                id = stableId("mg:$contentId"),
+                title = row.optString("name").ifBlank { "未知歌曲" },
+                artist = artist,
+                album = album.ifBlank { "未知专辑" },
+                durationMs = 0L,
+                coverUrl = cover,
+                source = MG,
+                code = "$contentId|$copyrightId",
+            )
+            if (out.size >= limit) break
+        }
+        return out
+    }
 
     // ---------- QQ ----------
 

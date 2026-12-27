@@ -95,9 +95,23 @@ data class ImportReport(
     val errors: List<String>,
     val filtered: Int = 0,
     val importedIds: List<String> = emptyList(),
+    /** 本次扫描是否执行了增删对账（目录扫描为 true）；WebDAV / 单文件导入为 false */
+    val reconciled: Boolean = false,
+    val removed: Int = 0,
+    val retained: Int = 0,
+    /** 因存储卷不可用、权限收回或文件状态无法确认而保留的条目数（不误删） */
+    val deferredRemoval: Int = 0,
 ) {
     val message: String
         get() = buildString {
+            if (reconciled) {
+                append("扫描完成：新增 $imported 首 · 移除 $removed 首 · 保留 $retained 首")
+                if (deferredRemoval > 0) append("（$deferredRemoval 首因存储卷不可用/状态未知已保留）")
+                if (skipped > 0) append("，跳过 $skipped 首重复歌曲")
+                if (filtered > 0) append("，忽略 $filtered 个视频或短音频")
+                if (errors.isNotEmpty()) append("，${errors.size} 个文件/文件夹读取异常")
+                return@buildString
+            }
             if (imported > 0) append("已导入 $imported 首")
             if (skipped > 0) {
                 if (isNotEmpty()) append("，")
@@ -241,6 +255,14 @@ data class UserSettings(
     val neteaseOnline: Boolean = true,
     val neteaseDownloadQuality: String = "exhigh",
     val neteaseDownloadLyrics: Boolean = true,
+    /** 下载完成时把歌词写入音频文件标签（默认开）；关闭后只写标签与封面 */
+    val downloadEmbedLyrics: Boolean = true,
+    /** IDM 式多线程下载线程数（1/4/8/16/32），默认 16 */
+    val downloadThreads: Int = 16,
+    /** 同时下载任务数 */
+    val downloadConcurrentTasks: Int = 2,
+    /** 下载路线：auto / direct / relay */
+    val downloadRoute: String = "auto",
     val neteaseDownloadCover: Boolean = false,
     /** 下载过的歌直接跳过，不再下载 */
     val downloadSkipDuplicates: Boolean = false,
@@ -250,6 +272,16 @@ data class UserSettings(
     val downloadFileNameModules: List<String> = DownloadFileNameFormat.DEFAULT_MODULES,
     /** 下载文件名模块之间的分隔符，见 DownloadFileNameFormat.SEPARATORS */
     val downloadFileNameSeparator: String = DownloadFileNameFormat.DEFAULT_SEPARATOR,
+    /** 下载方式，见 DownloadMethod：ask 每次询问 / inapp 软件内下载 / copy 复制直链 / external 唤醒外部下载器 */
+    val downloadMethod: String = DownloadMethod.PERFECT,
+    /** 全音源全平台搜索：导入过的音源（包括未启用）本次查找临时参与，不改启用状态；默认开 */
+    val allSourcesSearch: Boolean = true,
+    /** 选定的外部下载器包名与显示名；空表示未选择 */
+    val externalDownloaderPackage: String = "",
+    val externalDownloaderLabel: String = "",
+    /** 加速直链中继：Cloudflare Worker 基地址与签名/加密密钥；为空表示未配置 */
+    val relayBaseUrl: String = "",
+    val relaySecret: String = "",
     /** 洛雪播放音质默认请求母带，自定义源没有声明 master 时会自动按档降级 */
     val kuwoQualityWifi: String = "master",
     val kuwoQualityMobile: String = "master",
@@ -267,6 +299,10 @@ data class UserSettings(
     val startPage: String = "library",
     val startLibrarySection: String = "ALL",
     val startStreamingProvider: String = "netease",
+    /** 启动首页大类（library / netease / kuwo / soundcloud / navidrome），与 startTab 一起决定冷启动落点 */
+    val startCategory: String = "library",
+    /** 启动首页大类内的具体标签页 id（与对应标签枚举 name 一致） */
+    val startTab: String = "ALL",
 )
 
 object HapticArea {

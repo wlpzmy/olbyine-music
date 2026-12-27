@@ -241,6 +241,7 @@ internal fun PlayerPage(
     topExtra: (@Composable () -> Unit)? = null,
 ) {
     val track = state.currentTrack
+    val downloadTrackVisible = LocalDownloadTrack.current
     var queueVisible by remember { mutableStateOf(false) }
     val openQueue = LocalQueuePanel.current
     val openModeMenu = rememberPlayModeMenu(state.playback.playMode(), onPlayMode)
@@ -294,7 +295,7 @@ internal fun PlayerPage(
                     GlassMenuItem("观看 MV", { close(); watchMv(track) }, icon = Icons.Rounded.OndemandVideo)
                 }
                 val downloadTrack = LocalDownloadTrack.current
-                if (downloadTrack != null && (track.id.startsWith("ncm:") || track.id.startsWith("kw:"))) {
+                if (downloadTrack != null) {
                     GlassMenuItem("下载", { close(); downloadTrack(track) }, icon = Icons.Rounded.FileDownload)
                 }
                 GlassMenuItem("匹配封面与信息", { close(); onMatchMetadata() }, icon = Icons.Rounded.Image)
@@ -322,7 +323,11 @@ internal fun PlayerPage(
                 shared.fullCornerPx = 0f
                 onDispose { shared.fullCornerPx = null }
             }
-            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) {
+            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (track != null && downloadTrackVisible != null) {
+                    DownloadInlinePill(LocalTrackDownloadState(track), { downloadTrackVisible(track) }, compact = true)
+                    Spacer(Modifier.width(4.dp))
+                }
                 IconButton(onClick = onLyrics) { Icon(Icons.Rounded.Lyrics, "歌词", tint = Color.White.copy(alpha = .85f)) }
                 IconButton(onClick = onQueue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "队列", tint = Color.White.copy(alpha = .85f)) }
                 if (track != null) playerMenu(track)
@@ -361,6 +366,11 @@ internal fun PlayerPage(
                 },
                 title = track?.album?.takeIf(String::isNotBlank) ?: if (track != null && listening == null) "本地音乐" else "",
             )
+            if (track != null && listening == null && downloadTrackVisible != null) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp), contentAlignment = Alignment.CenterEnd) {
+                    DownloadInlinePill(LocalTrackDownloadState(track), { downloadTrackVisible(track) })
+                }
+            }
             ListenTogetherPlayerStrip()
             if (topExtra != null) {
                 Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) { topExtra() }
@@ -2209,6 +2219,12 @@ private fun FullCoverPlayerBody(
                     },
                     title = track.album.takeIf(String::isNotBlank) ?: if (listening == null) "本地音乐" else "",
                 )
+                val fullDownload = LocalDownloadTrack.current
+                if (listening == null && fullDownload != null) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp), contentAlignment = Alignment.CenterEnd) {
+                        DownloadInlinePill(LocalTrackDownloadState(track), { fullDownload(track) })
+                    }
+                }
                 ListenTogetherPlayerStrip()
                 if (topExtra != null) {
                     Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) { topExtra() }

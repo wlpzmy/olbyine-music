@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
         com.olbyine.music.playback.FloatingLyrics.appInFront = true
         com.olbyine.music.playback.FloatingLyrics.active?.refresh()
         com.olbyine.music.playback.usb.UsbAudioDriver.ensureAttached()
+        viewModel.scanPendingExternalTags(showMessage = false)
     }
 
     override fun onPause() {

@@ -177,7 +177,20 @@ fun OlbyineApp(state: MainUiState, lyrics: LyricsDocument, viewModel: MainViewMo
     val reduceMotion = rememberSystemReduceMotion()
     val tvLink = rememberTvLink()
     val isTv = rememberIsTv()
+    // 只有冷启动第一次组合会消费到启动目标；配置重建 / 后台恢复时 ViewModel 已消费过，不会重置当前页面。
+    val startupTarget = remember { viewModel.consumeStartupTarget() }
+    val startupRequest = remember(startupTarget) {
+        startupTarget?.let { target ->
+            StartupUiRequest(
+                category = target.category,
+                tab = target.tab,
+                lxSourceAvailable = viewModel.hasEnabledLxSource(),
+                onFallback = viewModel::showMessage,
+            )
+        }
+    }
     CompositionLocalProvider(
+        LocalStartupUiRequest provides startupRequest,
         LocalIsTv provides isTv,
         LocalStyleSpec provides remember(state.settings.uiStyle) { styleSpecOf(state.settings.uiStyle) },
         LocalHaptics provides haptics,
@@ -185,6 +198,7 @@ fun OlbyineApp(state: MainUiState, lyrics: LyricsDocument, viewModel: MainViewMo
         LocalReduceMotion provides reduceMotion,
         LocalPlayerFx provides state.settings.playerFx,
         LocalPlayerButtons provides state.settings.playerButtons,
+        LocalDownloadTrack provides { track -> viewModel.requestDownloadTrack(track) },
     ) {
         TrackGlassLight(state.settings.glassTuning.gyro && !reduceMotion && state.settings.uiStyle != com.olbyine.music.data.UiStyle.MATERIAL)
         TvFocusHost(isTv) { HapticRipple { TvLinkHost(tvLink) { ListenTogetherHost(viewModel.listenTogether) { OlbyineAppContent(state, lyrics, viewModel) } } } }
@@ -195,6 +209,7 @@ fun OlbyineApp(state: MainUiState, lyrics: LyricsDocument, viewModel: MainViewMo
 @Composable
 private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewModel: MainViewModel) {
     val context = LocalContext.current
+    val startupRequest = LocalStartupUiRequest.current
     // 先算好作曲人别名，播放页点作曲人时也按主名字找
     remember(state.tracks) { ComposerAliases.update(state.tracks) }
     val togetherState by viewModel.listenTogether.state.collectAsStateWithLifecycle()
@@ -419,7 +434,12 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
     var commentsFor by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var scCommentsFor by remember { mutableStateOf<Pair<Long, String>?>(null) }
     val openScComments: (Long, String) -> Unit = { id, title -> scCommentsFor = id to title }
-    var streamingProvider by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(state.settings.startStreamingProvider) }
+    var streamingProvider by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(
+            startupRequest?.takeIf { it.category != com.olbyine.music.data.StartPageCatalog.LIBRARY }?.category
+                ?: state.settings.startStreamingProvider,
+        )
+    }
     LaunchedEffect(onlineReveal) {
         val request = onlineReveal ?: return@LaunchedEffect
         streamingProvider = request.provider
@@ -495,7 +515,23 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             }
         }
     }
-    val libraryNav = rememberLibraryNav(state.libraryFilter == com.olbyine.music.LibraryFilter.FAVORITES, state.settings.startLibrarySection)
+    val startupLibrary = remember(startupRequest) {
+        startupRequest?.takeIf { it.category == com.olbyine.music.data.StartPageCatalog.LIBRARY }?.let {
+            com.olbyine.music.data.StartPageCatalog.resolveAvailable(
+                com.olbyine.music.data.StartPageCatalog.LIBRARY,
+                it.tab,
+            )
+        }
+    }
+    LaunchedEffect(startupRequest) {
+        val request = startupRequest ?: return@LaunchedEffect
+        if (request.category != com.olbyine.music.data.StartPageCatalog.LIBRARY) return@LaunchedEffect
+        startupLibrary?.message?.let(request.onFallback)
+    }
+    val libraryNav = rememberLibraryNav(
+        state.libraryFilter == com.olbyine.music.LibraryFilter.FAVORITES,
+        startupLibrary?.tab ?: state.settings.startLibrarySection,
+    )
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val appLayout = AppLayout.of(state.settings.layoutMode, configuration.screenWidthDp, configuration.screenHeightDp, configuration.smallestScreenWidthDp)
     val openLibrarySection: (LibrarySection) -> Unit = { item ->
@@ -1021,7 +1057,12 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                                 providerMenu = false
                                                 if (!pinned) {
                                                     viewModel.setStartStreamingProvider(streamingProvider)
-                                                    viewModel.showMessage("以后启动会直接打开当前流媒体来源")
+                                                    val categoryLabel = com.olbyine.music.data.StartPageCatalog.categoryLabel(streamingProvider)
+                                                    val tabLabel = com.olbyine.music.data.StartPageCatalog.tabLabel(
+                                                        streamingProvider,
+                                                        com.olbyine.music.data.StartPageCatalog.defaultTab(streamingProvider),
+                                                    )
+                                                    viewModel.showMessage("以后启动会直接打开「$categoryLabel › $tabLabel」；可在设置 › 播放 › 默认启动页改选具体标签页")
                                                 }
                                             },
                                             icon = Icons.Rounded.PushPin,
@@ -1032,16 +1073,13 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                             },
                             LocalPlayNextTrack provides { track -> runPlaybackAction { viewModel.playNext(listOf(track)) } },
                             LocalLxNeteaseFallback provides lxNeteaseFallback,
-                            LocalNeteaseDownload provides { song -> downloadTarget = song },
+                            LocalNeteaseDownload provides { song -> viewModel.requestDownloadNetease(song) }, LocalBatchTagOpen provides { ids -> viewModel.openBatchTags(ids) },
                             LocalNeteaseDownloadMany provides { songs ->
                                 val level = playerState.settings.neteaseDownloadQuality
                                 viewModel.downloadNeteaseSongs(songs, level)
                             },
-                            LocalDownloadTrack provides { track ->
-                                if (track.id.startsWith("kw:") || track.uri.contains("lx=1")) lxDownloadTrack = track
-                                else downloadTarget = neteaseSongOf(track)
-                            },
-                            LocalLxSongDownload provides { song -> lxDownloadSong = song },
+                            LocalDownloadTrack provides { track -> viewModel.requestDownloadTrack(track) },
+                            LocalLxSongDownload provides { song -> viewModel.requestDownloadLxSong(song) },
                             LocalNeteaseDownloads provides neteaseDownloads,
                             LocalSearchSoundCloud provides searchSoundCloud,
                             LocalNcmPush provides pushNcm,
@@ -1264,7 +1302,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                 LocalOpenArtist provides openArtist, LocalOpenArtistWith provides openArtistWith,
                 LocalLxNeteaseFallback provides lxNeteaseFallback,
                 LocalPlayNextTrack provides { track -> runPlaybackAction { viewModel.playNext(listOf(track)) } },
-                LocalNeteaseDownload provides { song -> downloadTarget = song },
+                LocalNeteaseDownload provides { song -> viewModel.requestDownloadNetease(song) }, LocalBatchTagOpen provides { ids -> viewModel.openBatchTags(ids) },
                 LocalNeteaseDownloadMany provides { songs ->
                     val level = playerState.settings.neteaseDownloadQuality
                     viewModel.downloadNeteaseSongs(songs, level)
@@ -1274,11 +1312,8 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     ncmStack.clear()
                     searchSoundCloud(query)
                 },
-                LocalDownloadTrack provides { track ->
-                    if (track.id.startsWith("kw:") || track.uri.contains("lx=1")) lxDownloadTrack = track
-                    else downloadTarget = neteaseSongOf(track)
-                },
-                LocalLxSongDownload provides { song -> lxDownloadSong = song },
+                LocalDownloadTrack provides { track -> viewModel.requestDownloadTrack(track) },
+                LocalLxSongDownload provides { song -> viewModel.requestDownloadLxSong(song) },
                 LocalNeteaseDownloads provides neteaseDownloads,
                 LocalCollectionResume provides { key -> collectionResume[key] },
                 LocalResumeCollection provides { key, songs -> runPlaybackAction { viewModel.resumeNeteaseCollection(key, songs) } },
@@ -1302,10 +1337,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     onPlayNext = { songs ->
                         runPlaybackAction { viewModel.playNext(songs.map { it.toTrack() }) }
                     },
-                    onDownloadSong = { song ->
-                        val level = playerState.settings.neteaseDownloadQuality
-                        viewModel.downloadNeteaseSong(song, level)
-                    },
+                    onDownloadSong = { song -> viewModel.requestDownloadNetease(song) },
                     playlistPage = { playlist, onBack ->
                         var page by remember(playlist.id) {
                             mutableStateOf(com.olbyine.music.NeteaseUiState(openPlaylist = playlist, songsLoading = true))
@@ -1444,6 +1476,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                 }
                 CompositionLocalProvider(
                     LocalTrackActions provides trackActions,
+                    LocalDownloadTrack provides { track -> viewModel.requestDownloadTrack(track) },
                     LocalPlayerBackdrop provides playerBackdrop,
                     LocalGlassSource provides playerBackdrop,
                     LocalNeteaseComments provides openComments,
@@ -2087,6 +2120,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             song = song,
             defaultLevel = state.settings.neteaseDownloadQuality,
             saveLyrics = state.settings.neteaseDownloadLyrics,
+            embedLyrics = state.settings.downloadEmbedLyrics,
             onDismiss = { downloadTarget = null },
             onPick = { level ->
                 downloadTarget = null
@@ -2101,6 +2135,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             subtitle = listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · "),
             defaultLevel = state.settings.lxDownloadQuality,
             saveLyrics = state.settings.neteaseDownloadLyrics,
+            embedLyrics = state.settings.downloadEmbedLyrics,
             onDismiss = { lxDownloadTrack = null },
             onPick = { level ->
                 lxDownloadTrack = null
@@ -2115,6 +2150,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             subtitle = listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
             defaultLevel = state.settings.lxDownloadQuality,
             saveLyrics = state.settings.neteaseDownloadLyrics,
+            embedLyrics = state.settings.downloadEmbedLyrics,
             onDismiss = { lxDownloadSong = null },
             onPick = { level ->
                 lxDownloadSong = null
@@ -2123,6 +2159,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             },
         )
     }
+    BestLinkHost(viewModel = viewModel, downloadMethod = state.settings.downloadMethod)
     val duplicateDownloads by viewModel.duplicateDownloads.collectAsState()
     duplicateDownloads.firstOrNull()?.let { prompt ->
         androidx.compose.runtime.key(prompt) {
@@ -2229,6 +2266,19 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             onOverwrite = viewModel::setFileTagWriteOverwrite,
             onConfirm = viewModel::confirmFileTagWrite,
             onDismiss = viewModel::dismissFileTagWrite,
+            onEditValues = viewModel::editFileTagValues,
+            onScrape = viewModel::scrapeFileTags,
+            onApplyCandidate = viewModel::applyFileTagCandidate,
+            onRename = viewModel::renameFileTagBySuggested,
+        )
+        val batchTag by viewModel.batchTag.collectAsState()
+        BatchTagSheet(
+            state = batchTag,
+            onCommon = { album, artist, year, genre -> viewModel.updateBatchCommon(album, artist, year, genre) },
+            onScrape = viewModel::scrapeBatchTags,
+            onApply = viewModel::applyBatchTags,
+            onUndo = viewModel::undoLastBatchTags,
+            onDismiss = viewModel::closeBatchTags,
         )
     }
 }

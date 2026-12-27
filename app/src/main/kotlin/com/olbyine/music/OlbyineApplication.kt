@@ -61,6 +61,14 @@ class OlbyineApplication : Application() {
     val lxPlaylists by lazy { com.olbyine.music.data.LxPlaylistStore(this) }
     val lxHttp by lazy { com.olbyine.music.data.LxHttp(this) }
     val lxRunner by lazy { com.olbyine.music.data.LxScriptRunner(this) }
+    /** 查找/下载专用音源引擎池：每个音源独立 WebView，可并发且失败隔离；不打断播放用的 lxRunner。 */
+    private val lxSearchRunners = java.util.concurrent.ConcurrentHashMap<String, com.olbyine.music.data.LxScriptRunner>()
+    fun lxSearchRunner(scriptId: String): com.olbyine.music.data.LxScriptRunner =
+        lxSearchRunners.computeIfAbsent(scriptId) { com.olbyine.music.data.LxScriptRunner(this) }
+    fun releaseLxSearchRunners() {
+        lxSearchRunners.values.forEach { runCatching { it.release() } }
+        lxSearchRunners.clear()
+    }
 
     @get:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     val motionCache: androidx.media3.datasource.cache.SimpleCache by lazy {
@@ -76,6 +84,7 @@ class OlbyineApplication : Application() {
         instance = this
         artworkCacheDir = java.io.File(cacheDir, "remote-art").apply { mkdirs() }
         if (Application.getProcessName() != packageName) return
+        com.olbyine.music.playback.AudioEnergy.attach(this)
         musicLibrary = MusicLibraryRepository(this)
         settings = SettingsRepository(this)
         com.olbyine.music.data.NetworkState.start(this)

@@ -99,6 +99,7 @@ private class SpectrumEngine {
     private val random = Random(7)
 
     fun step(now: Long, config: SpectrumConfig, playing: Boolean) {
+        if (playing) AudioEnergy.noteSpectrumDemand()
         val dt = if (last == 0L) .016f else ((now - last) / 1e9f).coerceIn(.001f, .05f)
         last = now
         time += dt

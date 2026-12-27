@@ -15,6 +15,9 @@ android {
         targetSdk 36
         versionCode 151
         versionName '1.5.1'
+        // 加速中继预留：默认留空，部署 Worker 后可在设置页填写或构建时回填；不要提交真实密钥
+        buildConfigField "String", "BESTLINK_RELAY_BASE_URL", '""'
+        buildConfigField "String", "BESTLINK_RELAY_SECRET", '""'
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
         externalNativeBuild {
             cmake {

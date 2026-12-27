@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +22,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +42,10 @@ internal fun FileTagWriteSheet(
     onOverwrite: (tags: Boolean?, cover: Boolean?, lyrics: Boolean?) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    onEditValues: (com.olbyine.music.data.AudioFileTagValues) -> Unit = {},
+    onScrape: () -> Unit = {},
+    onApplyCandidate: (com.olbyine.music.data.MetadataCandidate, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onRename: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     GlassBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -174,6 +184,80 @@ internal fun FileTagWriteSheet(
                 else -> {
                     if (state.error != null) {
                         Text(state.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (state.guardWarning.isNotBlank()) {
+                        Text("防破坏护栏：${state.guardWarning}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    val vals = state.values
+                    if (vals != null) {
+                        Text("标签编辑（字段齐全可改，乱码/可疑新值会被护栏拦截）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OlbyineTextField(vals.title, { onEditValues(vals.copy(title = it)) }, "歌名", Modifier.weight(1f))
+                            OlbyineTextField(vals.artist, { onEditValues(vals.copy(artist = it)) }, "歌手", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OlbyineTextField(vals.album, { onEditValues(vals.copy(album = it)) }, "专辑", Modifier.weight(1f))
+                            OlbyineTextField(vals.albumArtist, { onEditValues(vals.copy(albumArtist = it)) }, "专辑艺人", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OlbyineTextField(vals.composer, { onEditValues(vals.copy(composer = it)) }, "作曲", Modifier.weight(1f))
+                            OlbyineTextField(vals.lyricist, { onEditValues(vals.copy(lyricist = it)) }, "作词", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OlbyineTextField(vals.genre, { onEditValues(vals.copy(genre = it)) }, "流派", Modifier.weight(1f))
+                            OlbyineTextField(vals.year.takeIf { it > 0 }?.toString().orEmpty(), { onEditValues(vals.copy(year = it.toIntOrNull() ?: 0)) }, "年份", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OlbyineTextField(vals.trackNumber.takeIf { it > 0 }?.toString().orEmpty(), { onEditValues(vals.copy(trackNumber = it.toIntOrNull() ?: 0)) }, "曲号", Modifier.weight(1f))
+                            OlbyineTextField(vals.trackTotal.takeIf { it > 0 }?.toString().orEmpty(), { onEditValues(vals.copy(trackTotal = it.toIntOrNull() ?: 0)) }, "总曲号", Modifier.weight(1f))
+                            OlbyineTextField(vals.discNumber.takeIf { it > 0 }?.toString().orEmpty(), { onEditValues(vals.copy(discNumber = it.toIntOrNull() ?: 0)) }, "碟号", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OlbyineTextField(vals.lyrics, { onEditValues(vals.copy(lyrics = it)) }, "歌词（LRC 带时间轴可编辑）", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("封面：${if (vals.cover != null) "新封面 ${vals.cover.size / 1024} KB" else "未选择"}", style = MaterialTheme.typography.bodySmall)
+                            PillButton("删除封面", { onEditValues(vals.copy(cover = null)) }, style = PillStyle.OUTLINED, height = 34.dp)
+                            PillButton(if (state.scraping) "刮削中…" else "在线刮削", onScrape, style = PillStyle.TONAL, height = 34.dp, enabled = !state.scraping)
+                        }
+                        if (state.scrapeMessage.isNotBlank()) {
+                            Text(state.scrapeMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (state.scrapeCandidates.isNotEmpty()) {
+                            var applyCover by remember { mutableStateOf(true) }
+                            var applyText by remember { mutableStateOf(true) }
+                            var applyDetails by remember { mutableStateOf(true) }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OverwriteRow("封面", applyCover) { applyCover = it }
+                                OverwriteRow("歌名/歌手/专辑", applyText) { applyText = it }
+                                OverwriteRow("年份/流派", applyDetails) { applyDetails = it }
+                            }
+                            state.scrapeCandidates.take(6).forEach { cand ->
+                                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    UrlImage(cand.coverUrl, Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)), edge = 128)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(cand.title.ifBlank { "（无歌名）" }, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${cand.artist} · ${cand.album} · ${cand.source}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    PillButton("应用所选字段", { onApplyCandidate(cand, applyCover, applyText, applyDetails) }, style = PillStyle.TONAL, height = 34.dp)
+                                }
+                            }
+                        }
+                        if (state.suggestedFileName.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("建议文件名：${state.suggestedFileName}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                PillButton("按建议文件名重命名", onRename, style = PillStyle.TONAL, height = 34.dp)
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                     }
                     Text(

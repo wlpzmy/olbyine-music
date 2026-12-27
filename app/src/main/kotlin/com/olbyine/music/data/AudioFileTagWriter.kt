@@ -29,6 +29,11 @@ data class AudioFileTagSnapshot(
     val coverData: ByteArray? = null,
     val lyrics: String = "",
     val timedLyrics: Boolean = false,
+    val composer: String = "",
+    val lyricist: String = "",
+    val genre: String = "",
+    val trackTotal: Int = 0,
+    val discNumber: Int = 0,
 )
 
 /** 准备写入的字段；空白文本或 null 封面表示没有匹配到该项。 */
@@ -41,6 +46,11 @@ data class AudioFileTagValues(
     val year: Int = 0,
     val cover: ByteArray? = null,
     val lyrics: String = "",
+    val composer: String = "",
+    val lyricist: String = "",
+    val genre: String = "",
+    val trackTotal: Int = 0,
+    val discNumber: Int = 0,
 )
 
 data class AudioFileTagWriteOptions(
@@ -261,6 +271,11 @@ object AudioFileTagWriter {
         val cover: ByteArray?,
         val coverMime: String,
         val lyrics: String,
+        val composer: String = "",
+        val lyricist: String = "",
+        val genre: String = "",
+        val trackTotal: Int = 0,
+        val discNumber: Int = 0,
     )
 
     private fun readId3FromFile(file: File): ParsedId3? = runCatching {
@@ -289,6 +304,8 @@ object AudioFileTagWriter {
         var cover: ByteArray? = null
         var coverMime = ""
         var lyrics = ""
+        var composer = ""; var lyricist = ""; var genre = ""
+        var trackTotal = 0; var discNumber = 0
         frames.forEach { frame ->
             val text = decodeId3Text(frame.data)
             when (frame.id) {
@@ -296,7 +313,14 @@ object AudioFileTagWriter {
                 "TPE1" -> if (artist.isBlank()) artist = text
                 "TALB" -> if (album.isBlank()) album = text
                 "TPE2" -> if (albumArtist.isBlank()) albumArtist = text
-                "TRCK" -> if (track == 0) track = text.substringBefore('/').trim().toIntOrNull() ?: 0
+                "TRCK" -> {
+                    if (track == 0) track = text.substringBefore('/').trim().toIntOrNull() ?: 0
+                    if (trackTotal == 0) trackTotal = text.substringAfter('/', "").trim().toIntOrNull() ?: 0
+                }
+                "TCOM" -> if (composer.isBlank()) composer = text
+                "TEXT" -> if (lyricist.isBlank()) lyricist = text
+                "TCON" -> if (genre.isBlank()) genre = text
+                "TPOS" -> if (discNumber == 0) discNumber = text.substringBefore('/').trim().toIntOrNull() ?: 0
                 "TDRC", "TYER" -> if (year == 0) year = text.take(4).toIntOrNull() ?: 0
                 "USLT", "ULT" -> if (lyrics.isBlank()) lyrics = decodeUslt(frame.data).orEmpty()
                 "SYLT", "SLT" -> if (lyrics.isBlank()) lyrics = decodeSylt(frame.data).orEmpty()
@@ -312,7 +336,7 @@ object AudioFileTagWriter {
                 }
             }
         }
-        return ParsedId3(version, frames, 10L + tagSize + footer, title, artist, album, albumArtist, track, year, cover, coverMime, lyrics)
+        return ParsedId3(version, frames, 10L + tagSize + footer, title, artist, album, albumArtist, track, year, cover, coverMime, lyrics, composer, lyricist, genre, trackTotal, discNumber)
     }
 
     private fun parseId3Frames(body: ByteArray, version: Int): List<Id3Frame> {
@@ -484,12 +508,22 @@ object AudioFileTagWriter {
         val replaceAlbumArtist = options.writeText && values.albumArtist.isNotBlank() && (options.overwriteTags || old?.albumArtist.isNullOrBlank())
         val replaceTrack = options.writeText && values.trackNumber > 0 && (options.overwriteTags || (old?.track ?: 0) <= 0)
         val replaceYear = options.writeText && values.year > 0 && (options.overwriteTags || (old?.year ?: 0) <= 0)
+        val replaceComposer = options.writeText && values.composer.isNotBlank() && (options.overwriteTags || old?.composer.isNullOrBlank())
+        val replaceLyricist = options.writeText && values.lyricist.isNotBlank() && (options.overwriteTags || old?.lyricist.isNullOrBlank())
+        val replaceGenre = options.writeText && values.genre.isNotBlank() && (options.overwriteTags || old?.genre.isNullOrBlank())
+        val replaceTrackTotal = options.writeText && values.trackTotal > 0 && (options.overwriteTags || (old?.trackTotal ?: 0) <= 0)
+        val replaceDisc = options.writeText && values.discNumber > 0 && (options.overwriteTags || (old?.discNumber ?: 0) <= 0)
         if (replaceTitle) removeTextIds += "TIT2"
         if (replaceArtist) removeTextIds += "TPE1"
         if (replaceAlbum) removeTextIds += "TALB"
         if (replaceAlbumArtist) removeTextIds += "TPE2"
         if (replaceTrack) removeTextIds += "TRCK"
         if (replaceYear) removeTextIds += listOf("TDRC", "TYER")
+        if (replaceComposer) removeTextIds += "TCOM"
+        if (replaceLyricist) removeTextIds += "TEXT"
+        if (replaceGenre) removeTextIds += "TCON"
+        if (replaceTrack || replaceTrackTotal) removeTextIds += "TRCK"
+        if (replaceDisc) removeTextIds += "TPOS"
         val replaceCover = options.writeCover && values.cover != null && (options.overwriteCover || old?.cover == null)
         val replaceLyrics = options.writeLyrics && values.lyrics.isNotBlank() && (options.overwriteLyrics || old?.lyrics.isNullOrBlank())
         oldFrames.forEach { frame ->
@@ -506,7 +540,16 @@ object AudioFileTagWriter {
         if (replaceArtist) frames += Id3Frame("TPE1", encodeId3Text(values.artist))
         if (replaceAlbum) frames += Id3Frame("TALB", encodeId3Text(values.album))
         if (replaceAlbumArtist) frames += Id3Frame("TPE2", encodeId3Text(values.albumArtist))
-        if (replaceTrack) frames += Id3Frame("TRCK", encodeId3Text(values.trackNumber.toString()))
+        if (replaceTrack || replaceTrackTotal) {
+            val total = values.trackTotal.takeIf { it > 0 } ?: (old?.trackTotal ?: 0)
+            val num = values.trackNumber.takeIf { it > 0 } ?: (old?.track ?: 0)
+            val text = when { num > 0 && total > 0 -> "$num/$total"; num > 0 -> num.toString(); total > 0 -> "0/$total"; else -> "" }
+            if (text.isNotBlank()) frames += Id3Frame("TRCK", encodeId3Text(text))
+        }
+        if (replaceComposer) frames += Id3Frame("TCOM", encodeId3Text(values.composer))
+        if (replaceLyricist) frames += Id3Frame("TEXT", encodeId3Text(values.lyricist))
+        if (replaceGenre) frames += Id3Frame("TCON", encodeId3Text(values.genre))
+        if (replaceDisc) frames += Id3Frame("TPOS", encodeId3Text(values.discNumber.toString()))
         if (replaceYear) frames += Id3Frame("TDRC", encodeId3Text(values.year.toString()))
         if (replaceCover) values.cover?.let { frames += Id3Frame("APIC", buildApic(it)) }
         if (replaceLyrics) frames += Id3Frame("USLT", buildUslt(values.lyrics))
@@ -597,6 +640,11 @@ object AudioFileTagWriter {
             coverData = id3?.cover,
             lyrics = id3?.lyrics.orEmpty(),
             timedLyrics = id3?.lyrics?.let(::isTimedLrc) ?: false,
+            composer = id3?.composer.orEmpty(),
+            lyricist = id3?.lyricist.orEmpty(),
+            genre = id3?.genre.orEmpty(),
+            trackTotal = id3?.trackTotal ?: 0,
+            discNumber = id3?.discNumber ?: 0,
         )
     }
 
@@ -616,6 +664,11 @@ object AudioFileTagWriter {
         val cover: ByteArray?,
         val coverMime: String,
         val lyrics: String,
+        val composer: String = "",
+        val lyricist: String = "",
+        val genre: String = "",
+        val trackTotal: Int = 0,
+        val discNumber: Int = 0,
     )
 
     private fun parseFlac(file: File): FlacParsed? = runCatching {
@@ -641,6 +694,8 @@ object AudioFileTagWriter {
             var cover: ByteArray? = null
             var coverMime = ""
             var lyrics = ""
+            var composer = ""; var lyricist = ""; var genre = ""
+            var trackTotal = 0; var discNumber = 0
             blocks.forEach { block ->
                 if (block.type == 4) {
                     val vc = parseVorbisComment(block.data)
@@ -650,6 +705,11 @@ object AudioFileTagWriter {
                     if (album.isBlank()) album = first("ALBUM")
                     if (albumArtist.isBlank()) albumArtist = first("ALBUMARTIST").ifBlank { first("ALBUM_ARTIST") }
                     if (track == 0) track = first("TRACKNUMBER").substringBefore('/').trim().toIntOrNull() ?: 0
+                    if (trackTotal == 0) trackTotal = first("TRACKTOTAL").ifBlank { first("TOTALTRACKS") }.ifBlank { first("TRACKNUMBER").substringAfter('/', "") }.trim().toIntOrNull() ?: 0
+                    if (composer.isBlank()) composer = first("COMPOSER")
+                    if (lyricist.isBlank()) lyricist = first("LYRICIST")
+                    if (genre.isBlank()) genre = first("GENRE")
+                    if (discNumber == 0) discNumber = first("DISCNUMBER").substringBefore('/').trim().toIntOrNull() ?: 0
                     if (year == 0) year = first("DATE").take(4).toIntOrNull() ?: first("YEAR").take(4).toIntOrNull() ?: 0
                     if (lyrics.isBlank()) {
                         lyrics = listOf("SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS").firstNotNullOfOrNull { k ->
@@ -665,7 +725,7 @@ object AudioFileTagWriter {
                     }
                 }
             }
-            FlacParsed(blocks, audioOffset, title, artist, album, albumArtist, track, year, cover, coverMime, lyrics)
+            FlacParsed(blocks, audioOffset, title, artist, album, albumArtist, track, year, cover, coverMime, lyrics, composer, lyricist, genre, trackTotal, discNumber)
         }
     }.getOrNull()
 
@@ -718,6 +778,11 @@ object AudioFileTagWriter {
         val replaceAlbumArtist = options.writeText && values.albumArtist.isNotBlank() && (options.overwriteTags || parsed.albumArtist.isBlank())
         val replaceTrack = options.writeText && values.trackNumber > 0 && (options.overwriteTags || parsed.track <= 0)
         val replaceYear = options.writeText && values.year > 0 && (options.overwriteTags || parsed.year <= 0)
+        val replaceComposer = options.writeText && values.composer.isNotBlank() && (options.overwriteTags || parsed.composer.isBlank())
+        val replaceLyricist = options.writeText && values.lyricist.isNotBlank() && (options.overwriteTags || parsed.lyricist.isBlank())
+        val replaceGenre = options.writeText && values.genre.isNotBlank() && (options.overwriteTags || parsed.genre.isBlank())
+        val replaceTrackTotal = options.writeText && values.trackTotal > 0 && (options.overwriteTags || parsed.trackTotal <= 0)
+        val replaceDisc = options.writeText && values.discNumber > 0 && (options.overwriteTags || parsed.discNumber <= 0)
         val replaceCover = options.writeCover && values.cover != null && (options.overwriteCover || parsed.cover == null)
         val replaceLyrics = options.writeLyrics && values.lyrics.isNotBlank() && (options.overwriteLyrics || parsed.lyrics.isBlank())
         val removeKeys = HashSet<String>()
@@ -726,6 +791,11 @@ object AudioFileTagWriter {
         if (replaceAlbum) removeKeys += "ALBUM"
         if (replaceAlbumArtist) removeKeys += setOf("ALBUMARTIST", "ALBUM_ARTIST")
         if (replaceTrack) removeKeys += "TRACKNUMBER"
+        if (replaceTrackTotal) removeKeys += setOf("TRACKTOTAL", "TOTALTRACKS")
+        if (replaceComposer) removeKeys += setOf("COMPOSER")
+        if (replaceLyricist) removeKeys += setOf("LYRICIST")
+        if (replaceGenre) removeKeys += setOf("GENRE")
+        if (replaceDisc) removeKeys += setOf("DISCNUMBER", "DISC")
         if (replaceYear) removeKeys += "DATE"
         if (replaceLyrics) removeKeys += setOf("LYRICS", "SYNCEDLYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
         val kept = entries.filter { entry ->
@@ -737,6 +807,11 @@ object AudioFileTagWriter {
         if (replaceAlbum) kept += "ALBUM=${values.album.trim()}"
         if (replaceAlbumArtist) kept += "ALBUMARTIST=${values.albumArtist.trim()}"
         if (replaceTrack) kept += "TRACKNUMBER=${values.trackNumber}"
+        if (replaceTrackTotal) kept += "TRACKTOTAL=${values.trackTotal}"
+        if (replaceComposer) kept += "COMPOSER=${values.composer.trim()}"
+        if (replaceLyricist) kept += "LYRICIST=${values.lyricist.trim()}"
+        if (replaceGenre) kept += "GENRE=${values.genre.trim()}"
+        if (replaceDisc) kept += "DISCNUMBER=${values.discNumber}"
         if (replaceYear) kept += "DATE=${values.year}"
         if (replaceLyrics) kept += "LYRICS=${values.lyrics.trim()}"
         val vendor = oldComment?.vendor?.ifBlank { "Olbyine" } ?: "Olbyine"
@@ -833,6 +908,11 @@ object AudioFileTagWriter {
             coverData = parsed?.cover,
             lyrics = parsed?.lyrics.orEmpty(),
             timedLyrics = parsed?.lyrics?.let(::isTimedLrc) ?: false,
+            composer = parsed?.composer.orEmpty(),
+            lyricist = parsed?.lyricist.orEmpty(),
+            genre = parsed?.genre.orEmpty(),
+            trackTotal = parsed?.trackTotal ?: 0,
+            discNumber = parsed?.discNumber ?: 0,
         )
     }
 

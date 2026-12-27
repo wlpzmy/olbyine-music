@@ -49,6 +49,8 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.Search
@@ -643,6 +645,7 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, number: Int? = 
         label = "row-title",
     )
     var copyMenu by remember { mutableStateOf(false) }
+    var rowMenu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(highlight)
@@ -701,17 +704,29 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, number: Int? = 
                     size = 40.dp, iconSize = 19.dp, tint = MaterialTheme.colorScheme.primary)
             }
         }
-        LocalPlayNextTrack.current?.let { next ->
-            GhostIconButton(Icons.AutoMirrored.Rounded.PlaylistPlay, "下一首播放", { next(song.toTrack()) }, size = 40.dp, iconSize = 19.dp,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (comments != null) {
-            GhostIconButton(Icons.Rounded.ChatBubbleOutline, "评论", { comments(song.id, song.title) }, size = 40.dp, iconSize = 19.dp,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        LocalNeteaseDownload.current?.let { download ->
+            // 全应用统一入口：常驻图标+文字，下载中显示转圈、阶段文字、百分比与速度
+            val downloadState = LocalNeteaseDownloads.current[song.id]
+            DownloadInlinePill(downloadState, { download(song) })
         }
         val like = LocalNeteaseLike.current
         if (like != null) {
             NeteaseSongHeart(song, liked = like.isLiked(song.id), onToggle = { like.toggle(song.id) })
+        }
+        val next = LocalPlayNextTrack.current
+        if (next != null || comments != null) {
+            Box {
+                GhostIconButton(Icons.Rounded.MoreVert, "更多操作", { rowMenu = true }, size = 40.dp, iconSize = 20.dp,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                OlbyineDropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
+                    if (next != null) {
+                        GlassMenuItem("下一首播放", { rowMenu = false; next(song.toTrack()) }, icon = Icons.AutoMirrored.Rounded.PlaylistPlay)
+                    }
+                    if (comments != null) {
+                        GlassMenuItem("评论", { rowMenu = false; comments(song.id, song.title) }, icon = Icons.Rounded.ChatBubbleOutline)
+                    }
+                }
+            }
         }
     }
 }

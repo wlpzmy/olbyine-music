@@ -4,13 +4,20 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class NeteaseDownloadInfo(
     val url: String,
@@ -36,9 +43,19 @@ data class StreamDownloadRequest(
     val sizeBytes: Long = 0L,
     /** 用于「来源平台」文件名模块；拿不到真实来源时保持空 */
     val sourcePlatform: String = "",
+    /** 用于「音源」文件名模块：实际下到这首歌的已导入音源简称；拿不到为空，整段跳过 */
+    val sourceShortName: String = "",
     /** 用于「年份」「曲号」文件名模块；0 表示来源没有提供，模块会被跳过 */
     val year: Int = 0,
     val trackNumber: Int = 0,
+    /** 下载源明确给出的采样率（Hz）；0 表示来源未提供，仍以实际下载文件解析结果优先 */
+    val sampleRateHz: Int = 0,
+    /** 音源明确要求的请求头（如 Referer / User-Agent），下载时随直链发送；不写日志 */
+    val headers: List<LinkHeader> = emptyList(),
+    /** 最高档直链是否确认支持 Range；支持时软件内下载也走多连接分段拉同一文件 */
+    val rangeSupported: Boolean = false,
+    /** 建议连接数（最高 8） */
+    val connectionsHint: Int = 1,
 )
 
 data class DownloadedSong(
@@ -52,7 +69,13 @@ data class DownloadedSong(
     val coverUri: String?,
     val tagged: Boolean = false,
     val coverEmbedded: Boolean = false,
-)
+    val lyricsEmbedded: Boolean = false,
+    val lyricsTimed: Boolean = false,
+    val lyricsStatus: DownloadLyricStatus = DownloadLyricStatus.DISABLED,
+    val lyricsMessage: String = "",
+) {
+    fun lyricsSummary(): String = lyricsStatus.summary(lyricsMessage)
+}
 
 class NeteaseDownloader(private val context: Context) {
     private val client = OkHttpClient.Builder()
@@ -61,12 +84,26 @@ class NeteaseDownloader(private val context: Context) {
         .followRedirects(true)
         .build()
 
+    // 分段下载：放开 OkHttp 每主机并发上限，否则 8 条连接会被默认的 5 条挡住
+    private val multiClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 32
+            })
+            .build()
+    }
+
     suspend fun download(
         song: NeteaseSong,
         info: NeteaseDownloadInfo,
         lyrics: StoredLyrics?,
         saveLyrics: Boolean,
         saveCover: Boolean,
+        embedLyrics: Boolean = true,
         fileNameConfig: DownloadFileNameConfig = DownloadFileNameConfig.DEFAULT,
         onProgress: (Long, Long) -> Unit,
     ): DownloadedSong = downloadStream(
@@ -87,6 +124,7 @@ class NeteaseDownloader(private val context: Context) {
         lyrics = lyrics,
         saveLyrics = saveLyrics,
         saveCover = saveCover,
+        embedLyrics = embedLyrics,
         fileNameConfig = fileNameConfig,
         onProgress = onProgress,
     )
@@ -97,68 +135,65 @@ class NeteaseDownloader(private val context: Context) {
         lyrics: StoredLyrics?,
         saveLyrics: Boolean,
         saveCover: Boolean,
+        embedLyrics: Boolean = true,
         fileNameConfig: DownloadFileNameConfig = DownloadFileNameConfig.DEFAULT,
+        threads: Int = 16,
+        onStage: (String) -> Unit = {},
         onProgress: (Long, Long) -> Unit,
     ): DownloadedSong = withContext(Dispatchers.IO) {
         val extension = extensionFor(request)
         val extras = saveLyrics || saveCover
         val config = fileNameConfig.normalized()
-        val nameFields = fileNameFields(request)
-        val base = DownloadFileNameFormat.buildBaseName(nameFields, config.modules, config.separator)
         val displayArtist = DownloadFileNameFormat.normalizeArtist(request.artist)
-        val relative = if (extras) "$FOLDER/$base/" else "$FOLDER/"
         val temp = File(workDir(), "pending-${request.key}.$extension")
         var written = 0L
         var completed = false
         try {
-            var skip = if (temp.exists()) temp.length() else 0L
-            if (request.sizeBytes > 0L && skip >= request.sizeBytes) {
-                temp.delete()
-                skip = 0L
-            }
-            val builder = Request.Builder()
-                .url(request.url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-            if (skip > 0L) builder.header("Range", "bytes=$skip-")
-            client.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) error("下载失败（HTTP ${response.code}）")
-                val body = response.body ?: error("下载失败（服务器没有返回内容）")
-                val partial = response.code == 206 && skip > 0L
-                if (skip > 0L && !partial) {
-                    temp.delete()
-                    skip = 0L
-                }
-                val length = body.contentLength().takeIf { it > 0L } ?: 0L
-                val total = request.sizeBytes.takeIf { it > 0L }
-                    ?: if (partial) (skip + length).takeIf { length > 0L } ?: 0L else length
-                written = skip
-                if (skip > 0L) onProgress(written, total)
-                body.byteStream().use { input ->
-                    java.io.FileOutputStream(temp, skip > 0L).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var sinceCheck = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            written += read
-                            onProgress(written, total)
-                            sinceCheck += read
-                            if (sinceCheck >= 256 * 1024) {
-                                sinceCheck = 0L
-                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                            }
-                        }
-                        output.flush()
+            val threadSetting = threads.coerceIn(1, 32)
+            val canMulti = request.rangeSupported && request.sizeBytes >= 4L * 1024 * 1024 && threadSetting > 1
+            if (canMulti) {
+                onStage("多线程下载中（$threadSetting 线程，分段并发）")
+                val multi = runCatching {
+                    downloadRangeParallel(temp, request, request.sizeBytes, threadSetting) { done, total ->
+                        onProgress(done, total)
                     }
                 }
+                if (multi.isSuccess) {
+                    written = multi.getOrThrow()
+                    onStage("合并校验分片…")
+                    if (written != request.sizeBytes || temp.length() != request.sizeBytes) {
+                        error("合并校验失败：期望 ${request.sizeBytes} 字节，实际 ${temp.length()} 字节")
+                    }
+                } else {
+                    // 服务器声称支持 Range 却返回非 206/416：自动降级单连接并明示
+                    runCatching { temp.delete() }
+                    runCatching { File(temp.absolutePath + ".state").delete() }
+                    onStage("源站多段请求失败，已自动降为单连接")
+                    written = downloadSingle(temp, request, onProgress)
+                }
+            } else {
+                onStage(if (threadSetting <= 1) "单连接下载（设置线程数为 1）" else if (request.rangeSupported) "文件较小，单连接下载" else "源站不支持 Range，已自动降为单连接")
+                written = downloadSingle(temp, request, onProgress)
             }
             if (written <= 0L) error("下载到的文件是空的")
-            val actual = AudioTagWriter.detectExtension(temp, extension)
+            onStage("解析音频并生成文件名…")
+            val actual = AudioFileTagWriter.detectFormat(temp, extension).ifBlank { extension }
+            // 采样率模块必须用实际下载文件解析出的真实采样率（拿不到时才用下载源明确给出的值，仍拿不到就自动跳过）
+            val parsedSampleRate = AudioSampleRate.read(temp, actual)
+            val sampleRateHz = when {
+                parsedSampleRate > 0 -> parsedSampleRate
+                request.sampleRateHz > 0 -> request.sampleRateHz
+                else -> 0
+            }
+            val nameFields = fileNameFields(request).copy(sampleRateHz = sampleRateHz)
+            val base = DownloadFileNameFormat.buildBaseName(nameFields, config.modules, config.separator)
+            val relative = if (extras) "$FOLDER/$base/" else "$FOLDER/"
             val audioName = uniqueName(base, actual, relative)
             val stem = audioName.substringBeforeLast('.')
             val cover = if (request.coverUrl.isNotBlank()) fetchCover(request.coverUrl) else null
-            val baseTags = AudioTags(
+            val lyricsPayload = DownloadLyrics.format(lyrics)
+            val embedLyricsText = if (embedLyrics) lyricsPayload?.text.orEmpty() else ""
+            val baseValues = AudioFileTagValues(
                 title = request.title,
                 artist = displayArtist,
                 album = request.album,
@@ -166,33 +201,37 @@ class NeteaseDownloader(private val context: Context) {
                 trackNumber = request.trackNumber.takeIf { it > 0 } ?: 0,
                 year = request.year.takeIf { it > 0 } ?: 0,
                 cover = null,
+                lyrics = embedLyricsText,
             )
             val pristine = File(temp.parentFile, temp.name + ".raw")
             val keepPristine = runCatching { temp.copyTo(pristine, overwrite = true); true }.getOrDefault(false)
             fun restore() {
                 if (keepPristine) runCatching { pristine.copyTo(temp, overwrite = true) }
             }
-            fun embed(bytes: ByteArray?): Boolean {
-                restore()
-                if (!AudioTagWriter.write(temp, actual, baseTags.copy(cover = bytes))) return false
-                return bytes == null || AudioTagWriter.coverSize(temp, actual) > 0
-            }
-            if (AudioTagWriter.supports(actual)) {
-                if (!embed(cover) && cover != null) {
+            onStage("写入标签、封面与歌词…")
+            val outcome = if (AudioFileTagWriter.isSupported(actual)) {
+                var current = DownloadTagging.apply(temp, baseValues, cover, lyricsPayload, embedLyrics)
+                if (cover != null && (!current.coverEmbedded || !current.tagged)) {
                     val retry = fetchCover(request.coverUrl)
-                    if (retry != null && !retry.contentEquals(cover)) embed(retry)
+                    if (retry != null && !retry.contentEquals(cover)) {
+                        restore()
+                        val retryOutcome = DownloadTagging.apply(temp, baseValues, retry, lyricsPayload, embedLyrics)
+                        if (retryOutcome.coverEmbedded || !current.tagged) current = retryOutcome
+                    }
                 }
+                current
+            } else {
+                DownloadTagging.unsupported(actual)
             }
             runCatching { pristine.delete() }
-            val tagged = AudioTagWriter.supports(actual) && AudioTagWriter.tagPresent(temp, actual)
-            val coverEmbedded = AudioTagWriter.supports(actual) && AudioTagWriter.coverSize(temp, actual) > 0
+            onStage("保存到音乐库…")
             val uri = publishAudio(temp, audioName, actual, request, displayArtist, relative)
             val coverUri = if (saveCover && cover != null) {
                 writeAux("$stem.jpg", "image/jpeg", cover, relative)
             } else {
                 null
             }
-            val lyricsText = if (saveLyrics && lyrics != null) lyricsText(lyrics) else ""
+            val lyricsText = if (saveLyrics) lyricsPayload?.text.orEmpty() else ""
             val lyricsUri = if (lyricsText.isNotBlank()) {
                 writeAux("$stem.lrc", MIME_LRC, lyricsText.toByteArray(Charsets.UTF_8), relative)
             } else {
@@ -208,8 +247,12 @@ class NeteaseDownloader(private val context: Context) {
                 audioUri = uri.toString(),
                 lyricsUri = lyricsUri,
                 coverUri = coverUri,
-                tagged = tagged,
-                coverEmbedded = coverEmbedded,
+                tagged = outcome.tagged,
+                coverEmbedded = outcome.coverEmbedded,
+                lyricsEmbedded = outcome.lyricsEmbedded,
+                lyricsTimed = outcome.lyricsTimed,
+                lyricsStatus = outcome.lyricsStatus,
+                lyricsMessage = outcome.lyricsMessage,
             )
         } finally {
             if (completed) runCatching { temp.delete() }
@@ -217,6 +260,160 @@ class NeteaseDownloader(private val context: Context) {
             runCatching { File(temp.parentFile, temp.name + ".bak").delete() }
             runCatching { File(temp.parentFile, temp.name + ".raw").delete() }
         }
+    }
+
+    /**
+     * 同一文件多连接分段下载：把文件按连接数切段，每段一个 Range 请求写到文件对应偏移，
+     * 每个连接只拉自己那一段，进度按已写入总字节上报。直链不支持 Range 时调用方走单连接。
+     */
+
+    private suspend fun downloadSingle(
+        temp: File,
+        request: StreamDownloadRequest,
+        onProgress: (Long, Long) -> Unit,
+    ): Long {
+        var written = 0L
+    var skip = if (temp.exists()) temp.length() else 0L
+    if (request.sizeBytes > 0L && skip >= request.sizeBytes) {
+        temp.delete()
+        skip = 0L
+    }
+    val builder = Request.Builder()
+        .url(request.url)
+    var hasUserAgent = false
+    BestLinkFormat.normalizeHeaders(request.headers).forEach { header ->
+        if (header.name.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
+        if (header.name.equals("Range", ignoreCase = true)) return@forEach
+        builder.header(header.name, header.value)
+    }
+    if (!hasUserAgent) builder.header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+    if (skip > 0L) builder.header("Range", "bytes=$skip-")
+    client.newCall(builder.build()).execute().use { response ->
+        if (!response.isSuccessful) error("下载失败（HTTP ${response.code}）")
+        val body = response.body ?: error("下载失败（服务器没有返回内容）")
+        val partial = response.code == 206 && skip > 0L
+        if (skip > 0L && !partial) {
+            temp.delete()
+            skip = 0L
+        }
+        val length = body.contentLength().takeIf { it > 0L } ?: 0L
+        val total = request.sizeBytes.takeIf { it > 0L }
+            ?: if (partial) (skip + length).takeIf { length > 0L } ?: 0L else length
+        written = skip
+        if (skip > 0L) onProgress(written, total)
+        body.byteStream().use { input ->
+            java.io.FileOutputStream(temp, skip > 0L).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var sinceCheck = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    output.write(buffer, 0, read)
+                    written += read
+                    onProgress(written, total)
+                    sinceCheck += read
+                    if (sinceCheck >= 256 * 1024) {
+                        sinceCheck = 0L
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    }
+                }
+                output.flush()
+            }
+        }
+    }
+        return written
+    }
+
+    private suspend fun downloadRangeParallel(
+        temp: File,
+        request: StreamDownloadRequest,
+        total: Long,
+        connections: Int,
+        onProgress: (Long, Long) -> Unit,
+    ): Long = coroutineScope {
+        val workers = connections.coerceIn(1, 32)
+        val chunkSize = 1024L * 1024L
+        val chunkCount = ((total + chunkSize - 1) / chunkSize).toInt()
+        val stateFile = File(temp.absolutePath + ".state")
+        val completed = java.util.Collections.synchronizedSet(HashSet<Int>())
+        val canResume = temp.exists() && temp.length() == total && stateFile.exists()
+        if (canResume) {
+            runCatching { stateFile.readLines().forEach { it.trim().toIntOrNull()?.takeIf { i -> i in 0 until chunkCount }?.let(completed::add) } }
+        }
+        if (!canResume) {
+            runCatching { temp.delete() }
+            runCatching { stateFile.delete() }
+        }
+        fun persist() {
+            runCatching {
+                val tmp = File(stateFile.absolutePath + ".tmp")
+                tmp.writeText(completed.toList().sorted().joinToString("\n"))
+                if (!tmp.renameTo(stateFile)) { stateFile.writeText(tmp.readText()); tmp.delete() }
+            }
+        }
+        fun report() {
+            val doneBytes = (completed.size.toLong() * chunkSize).coerceAtMost(total)
+            onProgress(doneBytes, total)
+        }
+        if (completed.isNotEmpty()) report()
+        RandomAccessFile(temp, "rw").use { raf ->
+            raf.setLength(total)
+            (0 until workers).map { workerIndex ->
+                async(Dispatchers.IO) {
+                    var chunk = workerIndex
+                    while (chunk < chunkCount) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        if (!completed.contains(chunk)) {
+                            val start = chunk * chunkSize
+                            val end = minOf(total - 1, (chunk + 1) * chunkSize - 1)
+                            var attempt = 0
+                            while (true) {
+                                try {
+                                    val builder = Request.Builder().url(request.url)
+                                    var hasUserAgent = false
+                                    BestLinkFormat.normalizeHeaders(request.headers).forEach { header ->
+                                        if (header.name.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
+                                        if (header.name.equals("Range", ignoreCase = true)) return@forEach
+                                        builder.header(header.name, header.value)
+                                    }
+                                    if (!hasUserAgent) builder.header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                                    builder.header("Range", "bytes=$start-$end")
+                                    multiClient.newCall(builder.build()).execute().use { response ->
+                                        if (response.code != 206) error("分段下载失败（HTTP ${response.code}）")
+                                        val body = response.body ?: error("分段下载没有返回内容")
+                                        val input = body.byteStream()
+                                        val buffer = ByteArray(64 * 1024)
+                                        var pos = start
+                                        while (pos <= end) {
+                                            val need = minOf(buffer.size.toLong(), end - pos + 1L).toInt()
+                                            val read = input.read(buffer, 0, need)
+                                            if (read <= 0) error("分段下载提前结束（${pos - start}/${end - start + 1} 字节）")
+                                            raf.channel.write(ByteBuffer.wrap(buffer, 0, read), pos)
+                                            pos += read
+                                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                        }
+                                    }
+                                    completed.add(chunk)
+                                    persist()
+                                    report()
+                                    break
+                                } catch (e: Throwable) {
+                                    if (e is CancellationException) throw e
+                                    attempt++
+                                    if (attempt >= 3) throw e
+                                    kotlinx.coroutines.delay(400L * attempt)
+                                }
+                            }
+                        }
+                        chunk += workers
+                    }
+                }
+            }.awaitAll()
+        }
+        if (completed.size != chunkCount) error("分段不完整（${completed.size}/$chunkCount）")
+        runCatching { stateFile.delete() }
+        onProgress(total, total)
+        total
     }
 
     private fun publishAudio(
@@ -395,19 +592,27 @@ class NeteaseDownloader(private val context: Context) {
                 // 优先按当前设置格式匹配；同时兼容旧版本「歌手 - 歌名」命名，改格式后旧文件仍能被认出。
                 // 没记录时拿不到实际下载档位，就把所有常见档位都试一遍，避免格式里含「音质档位」时漏判。
                 val candidates = LinkedHashSet<String>()
+                val rateCandidates = if ("sampleRate" in config.modules) {
+                    listOf(0, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000, 2822400, 5644800)
+                } else {
+                    listOf(0)
+                }
                 listOf("standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "sky", "jymaster").forEach { quality ->
-                    candidates += DownloadFileNameFormat.buildBaseName(
-                        DownloadFileNameFormat.Fields(
-                            title = song.title,
-                            artist = song.artist,
-                            album = song.album,
-                            albumArtist = song.artists.firstOrNull().orEmpty(),
-                            quality = quality,
-                            source = "网易云音乐",
-                        ),
-                        config.modules,
-                        config.separator,
-                    )
+                    rateCandidates.forEach { rate ->
+                        candidates += DownloadFileNameFormat.buildBaseName(
+                            DownloadFileNameFormat.Fields(
+                                title = song.title,
+                                artist = song.artist,
+                                album = song.album,
+                                albumArtist = song.artists.firstOrNull().orEmpty(),
+                                quality = quality,
+                                source = "网易云音乐",
+                                sampleRateHz = rate,
+                            ),
+                            config.modules,
+                            config.separator,
+                        )
+                    }
                 }
                 candidates += legacyBaseName(song.title, song.artist, song.id)
                 val same = candidates.any { stem ->
@@ -491,6 +696,7 @@ class NeteaseDownloader(private val context: Context) {
         albumArtist = request.albumArtist,
         quality = request.level,
         source = request.sourcePlatform,
+        sourceShortName = request.sourceShortName,
         year = request.year,
         trackNumber = request.trackNumber,
     )
@@ -525,39 +731,6 @@ class NeteaseDownloader(private val context: Context) {
         "m4a" -> "audio/mp4"
         "wav" -> "audio/wav"
         else -> "audio/*"
-    }
-
-    private fun lyricsText(lyrics: StoredLyrics): String {
-        val base = lyrics.lyrics.ifBlank { lyrics.wordLyrics }
-        val translation = lyrics.translationLyrics
-        if (base.isBlank()) return ""
-        if (translation.isBlank()) return base
-        val translated = HashMap<String, String>()
-        translation.lineSequence().forEach { line ->
-            val stamp = stampOf(line)
-            if (stamp.isNotEmpty()) {
-                val text = line.removePrefix(stamp).trim()
-                if (text.isNotEmpty()) translated[stamp] = text
-            }
-        }
-        if (translated.isEmpty()) return base
-        return buildString {
-            base.lineSequence().forEach { line ->
-                append(line)
-                append('\n')
-                translated[stampOf(line)]?.let { text ->
-                    append(stampOf(line))
-                    append(text)
-                    append('\n')
-                }
-            }
-        }
-    }
-
-    private fun stampOf(line: String): String {
-        if (!line.startsWith("[")) return ""
-        val end = line.indexOf(']')
-        return if (end > 0) line.substring(0, end + 1) else ""
     }
 
     companion object {

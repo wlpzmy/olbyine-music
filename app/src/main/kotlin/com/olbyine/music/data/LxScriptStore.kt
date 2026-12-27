@@ -18,6 +18,8 @@ data class LxScript(
     val author: String,
     val code: String,
     val enabled: Boolean = true,
+    /** 用户自定义的文件名简称；空字符串表示使用从 name 生成的默认简称 */
+    val shortName: String = "",
     val sources: List<LxSourceInfo> = emptyList(),
     val initialized: Boolean = false,
     val lastError: String = "",
@@ -52,6 +54,7 @@ class LxScriptStore(private val context: Context) {
                     author = row.optString("author"),
                     code = code,
                     enabled = row.optBoolean("enabled", true),
+                    shortName = row.optString("shortName"),
                     sources = parseSources(row.optJSONArray("sources")),
                     initialized = row.optBoolean("initialized", false),
                     lastError = row.optString("lastError"),
@@ -72,6 +75,7 @@ class LxScriptStore(private val context: Context) {
                     .put("author", script.author)
                     .put("code", script.code)
                     .put("enabled", script.enabled)
+                    .put("shortName", script.shortName)
                     .put("sources", sourcesJson(script.sources))
                     .put("initialized", script.initialized)
                     .put("lastError", script.lastError),
@@ -94,6 +98,16 @@ class LxScriptStore(private val context: Context) {
 
     /** 启用中的脚本；是否已初始化由调用方决定（未初始化的会先跑一次初始化）。 */
     fun enabled(): List<LxScript> = all().filter { it.enabled }.take(1)
+
+    /** 查找最佳直链时使用：所有已启用音源。 */
+    fun enabledAll(): List<LxScript> = all().filter { it.enabled }
+
+    /**
+     * 全音源搜索：includeDisabled=true 时导入过的音源全部参与（未启用的仅本次临时加载，
+     * 只读不改 enabled/initialized 的原启用设置）；false 时只取已启用。
+     */
+    fun searchSources(includeDisabled: Boolean): List<LxScript> =
+        if (includeDisabled) all() else all().filter { it.enabled }
 
     fun markInitialized(id: String, sources: List<LxSourceInfo>) {
         val script = all().firstOrNull { it.id == id } ?: return

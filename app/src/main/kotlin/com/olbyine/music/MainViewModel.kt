@@ -3,6 +3,7 @@ package com.olbyine.music
 import android.app.Application
 import android.content.IntentSender
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.olbyine.music.data.AlbumInfo
@@ -39,6 +40,9 @@ import com.olbyine.music.data.Playlist
 import com.olbyine.music.data.ThemeMode
 import com.olbyine.music.data.Track
 import com.olbyine.music.data.UserSettings
+import com.olbyine.music.data.StartPageCatalog
+import com.olbyine.music.data.StartTarget
+import com.olbyine.music.data.StartupConsumption
 import com.olbyine.music.playback.ExternalMediaMonitor
 import com.olbyine.music.playback.ExternalNowPlaying
 import com.olbyine.music.playback.PlaybackState
@@ -54,6 +58,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -250,6 +255,11 @@ data class FileTagWriteUiState(
     val resultOriginalIntact: Boolean? = null,
     val resultStage: String? = null,
     val stageLog: String = "",
+    val guardWarning: String = "",
+    val suggestedFileName: String = "",
+    val scrapeCandidates: List<MetadataCandidate> = emptyList(),
+    val scraping: Boolean = false,
+    val scrapeMessage: String = "",
 )
 
 data class MainUiState(
@@ -388,6 +398,28 @@ data class NeteaseDownloadState(
     val fileName: String = "",
     val bytes: Long = 0L,
     val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long = 0L,
+    val threads: Int = 0,
+    val route: String = "",
+    val stage: String = "准备中",
+)
+
+/** T21 第二期批量标签 UI 状态 */
+data class BatchTagUiState(
+    val visible: Boolean = false,
+    val loading: Boolean = false,
+    val scraping: Boolean = false,
+    val message: String = "",
+    val preview: com.olbyine.music.data.BatchTagPreview? = null,
+    val report: com.olbyine.music.data.BatchTagReport? = null,
+    val commonAlbum: String = "",
+    val commonArtist: String = "",
+    val commonYear: String = "",
+    val commonGenre: String = "",
+    val canUndo: Boolean = false,
+    val undoReport: com.olbyine.music.data.BatchTagReport? = null,
+    val failedScrape: List<String> = emptyList(),
 )
 
 /** 下载过的歌又要下载时，等用户决定跳过还是重新下载 */
@@ -424,12 +456,49 @@ object SortKeys {
     fun letter(key: String): String = key.firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' }?.toString() ?: "#"
 }
 
+sealed interface BestLinkUiState {
+    data object Idle : BestLinkUiState
+    data class Searching(
+        val title: String,
+        val progress: String,
+        val startedAt: Long = System.currentTimeMillis(),
+        val preview: List<String> = emptyList(),
+    ) : BestLinkUiState
+    data class Found(val result: com.olbyine.music.data.BestLinkSearchResult, val notice: String? = null) : BestLinkUiState
+    data class ConfirmWake(val result: com.olbyine.music.data.BestLinkSearchResult, val appLabel: String) : BestLinkUiState
+    data class LocalFile(val title: String, val artist: String, val path: String) : BestLinkUiState
+    data class Failed(val title: String, val message: String) : BestLinkUiState
+}
+
+data class ToolPickerUiState(val title: String, val message: String)
+
+data class LinkLookupContext(
+    val kind: com.olbyine.music.data.LinkRequestKind,
+    val song: com.olbyine.music.data.NeteaseSong? = null,
+    val task: com.olbyine.music.data.LxDownloadTask? = null,
+    val track: Track? = null,
+)
+
+private data class PendingToolResume(
+    val result: com.olbyine.music.data.BestLinkSearchResult? = null,
+    val context: LinkLookupContext? = null,
+    val accelerated: Boolean = false,
+)
+
+private data class PendingDirectDownload(
+    val key: Long,
+    val result: com.olbyine.music.data.BestLinkSearchResult,
+    val context: LinkLookupContext,
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as OlbyineApplication
     val listenTogether: com.olbyine.music.data.ListenTogetherController get() = app.listenTogether
     private val library = app.musicLibrary
+    val lastScanSummary: StateFlow<String?> get() = library.lastScanSummary
     private val playback = app.playback
     private val settingsRepository = app.settings
+    val userSettings: StateFlow<UserSettings> = settingsRepository.settings
     private val onlineLyricsRepository = app.onlineLyrics
     private val artworkPaletteRepository = ArtworkPaletteRepository(application.applicationContext)
     private val savedPlayback = application.getSharedPreferences("native_playback", Application.MODE_PRIVATE)
@@ -445,6 +514,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val neteaseDownloads: StateFlow<Map<Long, NeteaseDownloadState>> = _neteaseDownloads
     private val _duplicateDownloads = MutableStateFlow<List<DuplicateDownloadPrompt>>(emptyList())
     val duplicateDownloads: StateFlow<List<DuplicateDownloadPrompt>> = _duplicateDownloads
+    private val _bestLinkState = MutableStateFlow<BestLinkUiState>(BestLinkUiState.Idle)
+    val bestLinkState: StateFlow<BestLinkUiState> = _bestLinkState
+    private val _externalTagNotice = MutableStateFlow("")
+    val externalTagNotice: StateFlow<String> = _externalTagNotice
+    private var externalTagScanJob: Job? = null
+    private var externalTagPollJob: Job? = null
+    private val _toolPicker = MutableStateFlow<ToolPickerUiState?>(null)
+    val toolPicker: StateFlow<ToolPickerUiState?> = _toolPicker
+    private var bestLinkJob: Job? = null
+    @Volatile private var bestLinkGeneration = 0L
+    private var currentLinkResult: com.olbyine.music.data.BestLinkSearchResult? = null
+    private val downloadStartMs = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val _batchTag = MutableStateFlow(BatchTagUiState())
+    val batchTag: StateFlow<BatchTagUiState> = _batchTag
+    private var batchTagItems: List<com.olbyine.music.data.BatchTagItem> = emptyList()
+    private var batchTagMatches: Map<String, com.olbyine.music.data.AudioFileTagValues> = emptyMap()
+    private var batchTagUndo: List<com.olbyine.music.data.BatchUndoSnapshot> = emptyList()
+    private var currentLinkContext: LinkLookupContext? = null
+    private var pendingToolResume: PendingToolResume? = null
+    private var pendingDirectDownload: PendingDirectDownload? = null
+    /** 统一下载管线：记录每首歌最近一次最佳直链结果，供暂停/继续直接复用，不再回落到旧的网易云直下逻辑。 */
+    private val directLinkResults = java.util.concurrent.ConcurrentHashMap<Long, Pair<com.olbyine.music.data.BestLinkSearchResult, LinkLookupContext>>()
+    /** 网易云多选批量：逐首走同一个 handleLinkRequest 管线，上一首完成/失败/取消后再进入下一首。 */
+    private val unifiedNeteaseQueue = ArrayDeque<com.olbyine.music.data.NeteaseSong>()
+    private var unifiedNeteaseBatchActive = false
+    private var unifiedNeteaseCurrentKey: Long? = null
     private val _netease = MutableStateFlow(NeteaseUiState(account = app.netease.account.value))
     val neteaseState: StateFlow<NeteaseUiState> = _netease
     private val _kuwo = MutableStateFlow(KuwoUiState())
@@ -467,11 +562,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activeCollectionAt = 0L
     private var resumeWriteAt = 0L
 
+    private val startupTarget: StartTarget = settingsRepository.settings.value.let {
+        StartPageCatalog.resolve(it.startCategory, it.startTab)
+    }
+    private val startupConsumption = StartupConsumption(startupTarget)
+
+    /** 仅进程内第一次冷启动消费一次；Activity 重建 / 后台恢复不会再次拿走启动目标。 */
+    fun consumeStartupTarget(): StartTarget? = startupConsumption.consume()
+
+    fun hasEnabledLxSource(): Boolean = runCatching { app.lxScripts.enabled().isNotEmpty() }.getOrDefault(false)
+
     private val destination = MutableStateFlow(startDestination())
     private var returnDestination = startDestination()
 
     private fun startDestination(): AppDestination =
-        if (settingsRepository.settings.value.startPage == "streaming") AppDestination.ONLINE else AppDestination.LIBRARY
+        if (startupTarget.category == StartPageCatalog.LIBRARY) AppDestination.LIBRARY else AppDestination.ONLINE
     private val filter = MutableStateFlow(LibraryFilter.ALL)
     private val search = MutableStateFlow("")
     private val viewMode = MutableStateFlow(enumPreference(KEY_VIEW_MODE, LibraryViewMode.LIST))
@@ -1259,8 +1364,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setStartStreamingProvider(value: String) = settingsRepository.setStartStreamingProvider(value)
 
+    fun setStartDestination(category: String, tab: String) = settingsRepository.setStartDestination(category, tab)
+
     fun setNeteaseDownloadQuality(value: String) = settingsRepository.setNeteaseDownloadQuality(value)
     fun setNeteaseDownloadLyrics(value: Boolean) = settingsRepository.setNeteaseDownloadLyrics(value)
+
+    fun setDownloadEmbedLyrics(value: Boolean) = settingsRepository.setDownloadEmbedLyrics(value)
 
     fun setNeteaseDownloadCover(value: Boolean) = settingsRepository.setNeteaseDownloadCover(value)
 
@@ -1273,6 +1382,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDownloadFileNameSeparator(value: String) = settingsRepository.setDownloadFileNameSeparator(value)
 
     fun resetDownloadFileNameFormat() = settingsRepository.resetDownloadFileNameFormat()
+
+    fun setDownloadMethod(value: String) = settingsRepository.setDownloadMethod(value)
+
+    fun setAllSourcesSearch(value: Boolean) = settingsRepository.setAllSourcesSearch(value)
+
+    fun setDownloadThreads(value: Int) = settingsRepository.setDownloadThreads(value)
+
+    fun setDownloadConcurrentTasks(value: Int) = settingsRepository.setDownloadConcurrentTasks(value)
+
+    fun setDownloadRoute(value: String) = settingsRepository.setDownloadRoute(value)
+
+    fun setRelayConfig(baseUrl: String, secret: String) = settingsRepository.setRelayConfig(baseUrl, secret)
+
+    fun setExternalDownloader(packageName: String, label: String) = settingsRepository.setExternalDownloader(packageName, label)
+
+    fun clearExternalDownloader() = settingsRepository.clearExternalDownloader()
 
     fun backupJson(): String = app.backup.exportJson()
 
@@ -1473,14 +1598,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeDownload(songId: Long) {
         val state = _neteaseDownloads.value[songId] ?: return
         if (state.done || state.failed || !state.paused) return
+        val saved = directLinkResults[songId]
+        if (saved != null) {
+            actuallyStartDirectDownload(songId, saved.first, saved.second)
+            message.value = "继续下载「${state.title}」"
+            return
+        }
         val song = downloadSongs[songId]
         if (song != null) {
-            startNeteaseDownload(song, state.level)
-        } else {
-            val lxTask = lxDownloadTasks[songId] ?: return
-            startLxDownload(lxTask, state.level)
+            requestDownloadNetease(song)
+            message.value = "继续查找「${state.title}」的最高音质并下载"
+            return
         }
-        message.value = "继续下载「${state.title}」"
+        val lxTask = lxDownloadTasks[songId] ?: return
+        handleLinkRequest(LinkLookupContext(com.olbyine.music.data.LinkRequestKind.LX, task = lxTask))
+        message.value = "继续查找「${state.title}」的最高音质并下载"
     }
 
     fun cancelDownload(songId: Long) {
@@ -1509,288 +1641,1051 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (paused.isNotEmpty()) message.value = "继续 ${paused.size} 个下载"
     }
 
-    fun downloadNeteaseSong(song: com.olbyine.music.data.NeteaseSong, level: String) = downloadNeteaseSongs(listOf(song), level)
+    /** 所有网易云下载入口（单曲/批量/旧弹窗）最终都收口到统一管线，不再按来源分叉。 */
+    fun downloadNeteaseSong(song: com.olbyine.music.data.NeteaseSong, level: String) = requestDownloadNetease(song)
 
     private fun isDownloading(songId: Long): Boolean =
         _neteaseDownloads.value[songId]?.let { !it.done && !it.failed && !it.paused } == true
 
+    /** 多选批量下载：逐首走统一 handleLinkRequest 管线（单音源或全音源找最高音质→加速直链→多线程→标签）。 */
     fun downloadNeteaseSongs(songs: List<com.olbyine.music.data.NeteaseSong>, level: String) {
-        val wanted = songs.distinctBy { it.id }.filterNot { isDownloading(it.id) }
-        if (wanted.isEmpty()) return
-        val settings = settingsRepository.settings.value
-        if (!settings.downloadSkipDuplicates && !settings.downloadAskDuplicates) {
-            wanted.forEach { startNeteaseDownload(it, level) }
+        val fresh = songs.distinctBy { it.id }
+            .filterNot { isDownloading(it.id) }
+            .filterNot { queued -> unifiedNeteaseQueue.any { it.id == queued.id } || unifiedNeteaseCurrentKey == queued.id }
+        if (fresh.isEmpty()) return
+        unifiedNeteaseQueue.addAll(fresh)
+        if (!unifiedNeteaseBatchActive) startNextUnifiedNeteaseBatch()
+    }
+
+    private fun startNextUnifiedNeteaseBatch() {
+        val next = unifiedNeteaseQueue.removeFirstOrNull()
+        if (next == null) {
+            unifiedNeteaseBatchActive = false
+            unifiedNeteaseCurrentKey = null
             return
         }
+        unifiedNeteaseBatchActive = true
+        unifiedNeteaseCurrentKey = next.id
+        message.value = "批量下载：还剩 ${unifiedNeteaseQueue.size + 1} 首，正在统一管线查找「${next.title}」的最高音质…"
+        requestDownloadNetease(next)
+    }
+
+    /** 当前这首批量任务走到终态（成功/失败/取消/无需下载）后，继续队列里的下一首。 */
+    private fun finishUnifiedNeteaseBatchStep(songId: Long?) {
+        if (songId == null || unifiedNeteaseCurrentKey != songId) return
+        unifiedNeteaseCurrentKey = null
         viewModelScope.launch {
-            // 暂停着的是还没下完的，接着下就行，不算重复
-            val paused = _neteaseDownloads.value.filterValues { it.paused }.keys
-            val existing = app.neteaseDownloader.alreadyDownloaded(
-                wanted.filter { it.id !in paused },
-                app.downloadRecords.all(),
-                com.olbyine.music.data.DownloadFileNameConfig(
-                    settings.downloadFileNameModules,
-                    settings.downloadFileNameSeparator,
-                ),
-            )
-            val (duplicates, fresh) = wanted.partition { it.id in existing }
-            fresh.filterNot { isDownloading(it.id) }.forEach { startNeteaseDownload(it, level) }
-            if (duplicates.isEmpty()) return@launch
-            if (settings.downloadSkipDuplicates) {
-                message.value = when {
-                    wanted.size == 1 -> "「${duplicates.first().title}」已经下载过，已跳过"
-                    fresh.isEmpty() -> "这 ${duplicates.size} 首都已经下载过，已跳过"
-                    else -> "已跳过 ${duplicates.size} 首下载过的歌曲，开始下载 ${fresh.size} 首"
-                }
-                return@launch
-            }
-            _duplicateDownloads.update { waiting ->
-                val asked = waiting.flatMap { it.songs }.mapTo(HashSet()) { it.id }
-                val asking = duplicates.filter { it.id !in asked }
-                if (asking.isEmpty()) waiting else waiting + DuplicateDownloadPrompt(asking, level)
-            }
+            kotlinx.coroutines.delay(150)
+            startNextUnifiedNeteaseBatch()
         }
     }
 
     fun resolveDuplicateDownload(prompt: DuplicateDownloadPrompt, downloadAgain: Boolean) {
         if (prompt !in _duplicateDownloads.value) return
         _duplicateDownloads.update { it - prompt }
-        if (downloadAgain) prompt.songs.filterNot { isDownloading(it.id) }.forEach { startNeteaseDownload(it, prompt.level) }
-    }
-
-    private fun startNeteaseDownload(song: com.olbyine.music.data.NeteaseSong, level: String) {
-        downloadSongs[song.id] = song
-        val settings = settingsRepository.settings.value
-        val saveLyrics = settings.neteaseDownloadLyrics
-        val saveCover = settings.neteaseDownloadCover
-        val fileNameConfig = com.olbyine.music.data.DownloadFileNameConfig(
-            settings.downloadFileNameModules,
-            settings.downloadFileNameSeparator,
-        )
-        val existing = _neteaseDownloads.value[song.id]
-        val resumeBytes = if (existing?.paused == true) existing.bytes else 0L
-        _neteaseDownloads.update {
-            it + (song.id to NeteaseDownloadState(
-                songId = song.id,
-                title = song.title,
-                level = level,
-                bytes = resumeBytes,
-            ))
+        val pending = pendingDirectDownload
+        if (pending != null && prompt.songs.any { it.id == pending.key }) {
+            pendingDirectDownload = null
+            if (downloadAgain) actuallyStartDirectDownload(pending.key, pending.result, pending.context)
+            else finishUnifiedNeteaseBatchStep(pending.context.song?.id)
+            return
         }
-        app.downloadNotifier.progress(song.id, song.title, resumeBytes, 0L)
-        val job = viewModelScope.launch {
-            try {
-                val info = netease.downloadInfo(song.id, level)
-                val lyrics = if (saveLyrics) runCatching { netease.lyrics(song.id) }.getOrNull() else null
-                var lastReport = 0L
-                val result = app.neteaseDownloader.download(
-                    song, info, lyrics, saveLyrics, saveCover,
-                    fileNameConfig = fileNameConfig,
-                ) { written, total ->
-                    val now = System.currentTimeMillis()
-                    if (now - lastReport < 350L && (total <= 0L || written < total)) return@download
-                    lastReport = now
-                    val fraction = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
-                    _neteaseDownloads.update { map ->
-                        val current = map[song.id] ?: return@update map
-                        map + (song.id to current.copy(progress = fraction, bytes = written, totalBytes = total, paused = false))
-                    }
-                    app.downloadNotifier.progress(song.id, song.title, written, total)
-                }
-                app.downloadRecords.add(
-                    com.olbyine.music.data.DownloadRecord(
-                        songId = song.id,
-                        title = song.title,
-                        artist = song.artist,
-                        album = song.album,
-                        fileName = result.fileName,
-                        folder = result.folder,
-                        bytes = result.bytes,
-                        level = result.level,
-                        audioUri = result.audioUri,
-                        lyricsUri = result.lyricsUri,
-                        coverUri = result.coverUri,
-                        at = System.currentTimeMillis(),
-                        tagged = result.tagged,
-                        coverEmbedded = result.coverEmbedded,
-                    ),
-                )
-                _downloadRecords.value = app.downloadRecords.all()
-                _neteaseDownloads.update { map ->
-                    val current = map[song.id] ?: NeteaseDownloadState(song.id, song.title, level)
-                    map + (song.id to current.copy(progress = 1f, done = true, fileName = result.fileName, bytes = result.bytes))
-                }
-                val summary = buildString {
-                    append(com.olbyine.music.data.NeteaseClient.qualityBadge(result.level))
-                    if (result.tagged) append(" · 已写入标签")
-                    if (result.coverEmbedded) append("和封面")
-                    if (result.coverUri != null) append(" · 封面已单独保存")
-                    if (result.lyricsSaved) append(" · 含歌词")
-                }
-                app.downloadNotifier.done(song.id, song.title, summary)
-                message.value = "已下载「${song.title}」· $summary · ${result.folder}"
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                _neteaseDownloads.update { map ->
-                    val current = map[song.id] ?: NeteaseDownloadState(song.id, song.title, level)
-                    map + (song.id to current.copy(failed = true))
-                }
-                val reason = error.message ?: "下载失败"
-                app.downloadNotifier.failed(song.id, song.title, reason)
-                message.value = reason
-            } finally {
-                downloadJobs.remove(song.id)
-            }
-        }
-        downloadJobs[song.id] = job
+        if (downloadAgain) prompt.songs.filterNot { isDownloading(it.id) }.forEach { requestDownloadNetease(it) }
+        else prompt.songs.forEach { finishUnifiedNeteaseBatchStep(it.id) }
     }
 
     fun setLxDownloadQuality(value: String) = settingsRepository.setLxDownloadQuality(value)
 
     /** 洛雪 / 酷我歌曲列表里点下载：未匹配的曲目没有音源 ID，不能下载 */
-    fun downloadLxSong(song: com.olbyine.music.data.KuwoSong, level: String = settingsRepository.settings.value.lxDownloadQuality) {
+    // 洛雪 / 酷我歌曲与网易云、播放器统一走 handleLinkRequest → BestLink 最高音质管线，不再保留第二套直下逻辑。
+    fun downloadLxSong(song: com.olbyine.music.data.KuwoSong, @Suppress("UNUSED_PARAMETER") level: String = settingsRepository.settings.value.lxDownloadQuality) {
+        requestDownloadLxSong(song)
+    }
+
+    /** 播放页菜单里的下载：支持 kw: 曲目和从洛雪歌单导入的网易云曲目 */
+    fun downloadLxTrack(track: Track, @Suppress("UNUSED_PARAMETER") level: String = settingsRepository.settings.value.lxDownloadQuality) {
+        requestDownloadTrack(track)
+    }
+
+    // ---------- 单曲下载：最佳音质直链查找、下载方式分流与外部下载器 ----------
+
+    fun requestDownloadNetease(song: com.olbyine.music.data.NeteaseSong) {
+        val task = com.olbyine.music.data.LxDownloadTask(
+            key = com.olbyine.music.data.LxDownloads.keyOf("ncm:${song.id}"),
+            mediaId = "ncm:${song.id}",
+            source = "wy",
+            songId = song.id,
+            title = song.title,
+            artist = song.artist,
+            album = song.album,
+            durationMs = song.durationMs,
+            coverUrl = song.coverUrl,
+        )
+        handleLinkRequest(LinkLookupContext(com.olbyine.music.data.LinkRequestKind.NETEASE, song = song, task = task))
+    }
+
+    fun requestDownloadLxSong(song: com.olbyine.music.data.KuwoSong) {
         val task = com.olbyine.music.data.LxDownloads.taskOf(song)
         if (task == null) {
             message.value = "「${song.title}」还没有匹配到音源，暂时不能下载"
             return
         }
-        startLxDownload(task, level)
+        handleLinkRequest(LinkLookupContext(com.olbyine.music.data.LinkRequestKind.LX, task = task))
     }
 
-    /** 播放页菜单里的下载：支持 kw: 曲目和从洛雪歌单导入的网易云曲目 */
-    fun downloadLxTrack(track: Track, level: String = settingsRepository.settings.value.lxDownloadQuality) {
-        val task = com.olbyine.music.data.LxDownloads.taskOfTrack(app, track)
-        if (task == null) {
-            message.value = "这首洛雪曲目缺少音源信息，暂时不能下载"
-            return
+    fun requestDownloadTrack(track: Track) {
+        when {
+            track.id.startsWith("kw:") || track.uri.contains("lx=1") -> {
+                val task = com.olbyine.music.data.LxDownloads.taskOfTrack(app, track)
+                if (task == null) {
+                    _bestLinkState.value = BestLinkUiState.Failed(track.title, "这首洛雪曲目缺少音源信息，暂时不能下载或生成直链。")
+                    return
+                }
+                handleLinkRequest(LinkLookupContext(com.olbyine.music.data.LinkRequestKind.LX, task = task, track = track))
+            }
+            track.id.startsWith("ncm:") && track.uri.startsWith("ncm://") && !track.uri.contains("lx=1") -> {
+                val id = track.id.removePrefix("ncm:").toLongOrNull()
+                if (id == null) {
+                    _bestLinkState.value = BestLinkUiState.Failed(track.title, "这首在线曲目缺少歌曲 ID，暂时不能获取直链。")
+                    return
+                }
+                val artists = track.artist.split(Regex("[/、,，&＆]")).map { it.trim() }.filter { it.isNotEmpty() }
+                    .ifEmpty { listOf(track.artist.ifBlank { "未知艺术家" }) }
+                val song = com.olbyine.music.data.NeteaseSong(
+                    id = id,
+                    title = track.title,
+                    artists = artists,
+                    album = track.album,
+                    durationMs = track.durationMs,
+                    coverUrl = track.artworkUrl,
+                    unavailable = false,
+                )
+                val task = com.olbyine.music.data.LxDownloadTask(
+                    key = com.olbyine.music.data.LxDownloads.keyOf("ncm:$id"),
+                    mediaId = "ncm:$id",
+                    source = "wy",
+                    songId = id,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs,
+                    coverUrl = track.artworkUrl ?: track.coverPath,
+                    albumArtist = track.albumArtist.orEmpty(),
+                    year = track.year,
+                    trackNumber = track.trackNumber,
+                )
+                handleLinkRequest(LinkLookupContext(com.olbyine.music.data.LinkRequestKind.NETEASE, song = song, task = task, track = track))
+            }
+            isLocalTrack(track) -> {
+                val rawUri = track.uri.ifBlank { track.displayName }
+                val path = if (rawUri.startsWith("file://")) runCatching { Uri.parse(rawUri).path }.getOrNull() ?: rawUri else rawUri
+                _bestLinkState.value = BestLinkUiState.LocalFile(track.title, track.artist, path)
+                showMessage("「${track.title}」是本地歌曲，没有在线直链；可复制本地文件路径")
+            }
+            else -> {
+                _bestLinkState.value = BestLinkUiState.Failed(
+                    track.title,
+                    "这首歌来自在线流媒体（SoundCloud / Navidrome / QQ / 酷狗等），当前版本暂不支持导出下载直链；请回到原来源页面下载。",
+                )
+            }
         }
-        startLxDownload(task, level)
     }
 
-    private fun isLxDownloading(key: Long): Boolean =
-        _neteaseDownloads.value[key]?.let { !it.done && !it.failed && !it.paused } == true
+    private fun isLocalTrack(track: Track): Boolean {
+        val uri = track.uri
+        if (uri.startsWith("file://") || uri.startsWith("content://")) return true
+        if (track.isOnline || uri.startsWith("http") || uri.startsWith("dav:")) return false
+        if (track.id.startsWith("sc:") || track.id.startsWith("nd:") || track.id.startsWith("lxtx:") || track.id.startsWith("lxkg:")) return false
+        if (uri.startsWith("lxtx://") || uri.startsWith("lxkg://") || uri.startsWith("sc://")) return false
+        return true
+    }
 
-    private fun startLxDownload(task: com.olbyine.music.data.LxDownloadTask, level: String) {
-        val key = task.key
-        if (isLxDownloading(key)) return
+    private fun contextTitle(context: LinkLookupContext): String =
+        context.song?.title ?: context.task?.title ?: context.track?.title ?: "这首歌"
+
+    private fun handleLinkRequest(context: LinkLookupContext) {
         val settings = settingsRepository.settings.value
-        if (settings.downloadSkipDuplicates && app.downloadRecords.all().any { it.songId == key && it.audioUri.isNotBlank() }) {
-            message.value = "「${task.title}」已经下载过，已跳过"
+        val mode = com.olbyine.music.data.DownloadMethod.normalize(settings.downloadMethod)
+        // 软件内下载也走同一套 BestLink 管线：找最高音质→加速直链→多线程→自动标签
+        if (mode == com.olbyine.music.data.DownloadMethod.EXTERNAL) {
+            val title = contextTitle(context)
+            val pkg = settings.externalDownloaderPackage
+            if (pkg.isBlank()) {
+                showToolPicker(
+                    "选择下载工具",
+                    "当前下载方式是「唤醒外部下载器」，请先选择手机里已安装、能接收链接并下载的应用；选完会继续「$title」的下载。",
+                    PendingToolResume(context = context),
+                )
+                return
+            }
+            if (!com.olbyine.music.data.ExternalDownloader.isInstalled(app, pkg)) {
+                val label = settings.externalDownloaderLabel.ifBlank { pkg }
+                showToolPicker(
+                    "选择下载工具",
+                    "之前选择的「$label」已卸载或不可用，请重新选择；选完会继续「$title」的下载。",
+                    PendingToolResume(context = context),
+                )
+                return
+            }
+        }
+        startBestLinkLookup(context)
+    }
+
+    private fun startBestLinkLookup(context: LinkLookupContext) {
+        val task = context.task
+        if (task == null) {
+            _bestLinkState.value = BestLinkUiState.Failed(contextTitle(context), "这首歌缺少在线音源信息，暂时不能查找直链。")
+            finishUnifiedNeteaseBatchStep(context.song?.id)
             return
         }
-        lxDownloadTasks[key] = task
+        bestLinkJob?.cancel()
+        val generation = ++bestLinkGeneration
+        currentLinkResult = null
+        currentLinkContext = context
+        val title = contextTitle(context)
+        val startedAt = System.currentTimeMillis()
+        com.olbyine.music.data.BestLinkTrace.emit("+0ms | click_received | title=$title")
+        _bestLinkState.value = BestLinkUiState.Searching(title, "准备：读取已启用音源与平台清单…", startedAt)
+        com.olbyine.music.data.BestLinkTrace.emit("+${System.currentTimeMillis() - startedAt}ms | dialog_state_set | dialog_shown")
+        val job = viewModelScope.launch {
+            val pick = try {
+                withContext(Dispatchers.IO) {
+                    com.olbyine.music.data.BestLinkTrace.emit("+${System.currentTimeMillis() - startedAt}ms | search_coroutine_start")
+                    com.olbyine.music.data.LxBestSource.search(
+                        app = app,
+                        task = task,
+                        quality = "master",
+                        onProgress = { text ->
+                            if (generation == bestLinkGeneration) {
+                                _bestLinkState.update { state ->
+                                    if (state is BestLinkUiState.Searching) state.copy(progress = text) else state
+                                }
+                            }
+                        },
+                        onCandidate = { list ->
+                            if (generation == bestLinkGeneration) {
+                                val preview = com.olbyine.music.data.BestLinkFormat.sortLx(list, task.durationMs).take(3).map { c ->
+                                    val fmt = c.audioType.uppercase()
+                                    val size = com.olbyine.music.data.BestLinkFormat.formatBytes(c.sizeBytes)
+                                    "当前候选：${com.olbyine.music.data.BestLinkFormat.platformLabel(c.platform)} · " +
+                                        "${com.olbyine.music.data.KuwoClient.qualityShortLabel(c.level)} · $fmt" +
+                                        if (size.isNotBlank()) " · $size" else ""
+                                }
+                                _bestLinkState.update { state ->
+                                    if (state is BestLinkUiState.Searching) state.copy(preview = preview) else state
+                                }
+                            }
+                        },
+                        isCancelled = { generation != bestLinkGeneration },
+                        clickStartedAt = startedAt,
+                    )
+                }
+            } catch (error: CancellationException) {
+                return@launch
+            } catch (error: Throwable) {
+                if (generation == bestLinkGeneration) {
+                    _bestLinkState.value = BestLinkUiState.Failed(title, "查找最佳直链失败：${error.message ?: "未知错误"}")
+                    finishUnifiedNeteaseBatchStep(context.song?.id)
+                }
+                return@launch
+            }
+            if (generation != bestLinkGeneration) return@launch
+            if (pick == null) {
+                com.olbyine.music.data.BestLinkTrace.emit("+${System.currentTimeMillis() - startedAt}ms | search_finished_empty")
+                _bestLinkState.value = BestLinkUiState.Failed(
+                    title,
+                    if (context.kind == com.olbyine.music.data.LinkRequestKind.NETEASE)
+                        "没有找到网易云这首歌的同曲可用直链：可能是网易云独占、版权受限，或已导入音源未匹配到同一版本（已严格核对歌名、歌手、版本与时长，不混入翻唱/Live/Remix，也不拿错歌硬下）。\n可检查网络、音源登录/导入状态后重试。"
+                    else "没有在已导入的音源里找到同一首歌的可用直链（已严格核对歌名、歌手、版本与时长，并排除验活失败或疑似假无损的链接）。\n可检查网络、音源登录 / 导入状态后重试。",
+                )
+                finishUnifiedNeteaseBatchStep(context.song?.id)
+                return@launch
+            }
+            com.olbyine.music.data.BestLinkTrace.emit("+${System.currentTimeMillis() - startedAt}ms | results_built | candidates=${pick.all.size}")
+            val result = buildBestLinkResult(context, pick)
+            currentLinkResult = result
+            currentLinkContext = context
+            com.olbyine.music.data.BestLinkTrace.emit("+${System.currentTimeMillis() - startedAt}ms | deliver_found")
+            deliverFound(result, context)
+        }
+        bestLinkJob = job
+    }
+
+    fun cancelBestLinkLookup() {
+        finishUnifiedNeteaseBatchStep(currentLinkContext?.song?.id)
+        bestLinkGeneration++
+        bestLinkJob?.cancel()
+        bestLinkJob = null
+        pendingToolResume = null
+        currentLinkResult = null
+        currentLinkContext = null
+        _bestLinkState.value = BestLinkUiState.Idle
+        message.value = "已取消查找最佳直链"
+    }
+
+    fun dismissBestLink() {
+        finishUnifiedNeteaseBatchStep(currentLinkContext?.song?.id)
+        bestLinkGeneration++
+        bestLinkJob?.cancel()
+        bestLinkJob = null
+        currentLinkResult = null
+        currentLinkContext = null
+        _bestLinkState.value = BestLinkUiState.Idle
+    }
+
+    fun retryBestLink() {
+        val context = currentLinkContext ?: return
+        startBestLinkLookup(context)
+    }
+
+    private fun buildBestLinkResult(
+        context: LinkLookupContext,
+        pick: com.olbyine.music.data.LxBestPick,
+    ): com.olbyine.music.data.BestLinkSearchResult {
+        val song = context.song
+        val task = context.task
+        val track = context.track
+        val title = track?.title?.takeIf { it.isNotBlank() } ?: task?.title ?: song?.title ?: "未知歌曲"
+        val artist = track?.artist?.takeIf { it.isNotBlank() } ?: task?.artist ?: song?.artist ?: "未知艺术家"
+        val album = track?.album?.takeIf { it.isNotBlank() } ?: task?.album ?: song?.album ?: ""
+        val albumArtist = task?.albumArtist?.takeIf { it.isNotBlank() }
+            ?: track?.albumArtist?.takeIf { it.isNotBlank() }
+            ?: song?.artists?.firstOrNull().orEmpty()
+        val year = task?.year?.takeIf { it > 0 } ?: (track?.year ?: 0)
+        val trackNumber = task?.trackNumber?.takeIf { it > 0 } ?: (track?.trackNumber ?: 0)
+        val durationMs = task?.durationMs?.takeIf { it > 0 } ?: song?.durationMs?.takeIf { it > 0 } ?: (track?.durationMs ?: 0L)
+
+        fun convert(candidate: com.olbyine.music.data.LxCandidate): com.olbyine.music.data.BestLinkCandidate {
+            val honest = com.olbyine.music.data.LxBestSource.honestLevel(candidate.level, candidate, durationMs)
+            val bitrate = candidate.bitrateKbps.takeIf { it > 0 }
+                ?: com.olbyine.music.data.BestLinkFormat.averageBitrateKbps(candidate.sizeBytes, durationMs)
+            return com.olbyine.music.data.BestLinkCandidate(
+                url = candidate.url,
+                level = honest,
+                declaredLevel = candidate.level,
+                origin = candidate.origin,
+                format = candidate.audioType,
+                sizeBytes = candidate.sizeBytes,
+                sampleRateHz = candidate.sampleRateHz,
+                bitrateKbps = bitrate,
+                headers = com.olbyine.music.data.BestLinkFormat.normalizeHeaders(candidate.headers),
+                platform = candidate.platform.ifEmpty {
+                    com.olbyine.music.data.BestLinkFormat.platformKeyFromLabel(candidate.origin)
+                },
+                speedBytesPerSec = candidate.speedBytesPerSec,
+                rangeSupported = candidate.rangeSupported,
+                connectionsHint = guessConnections(candidate),
+                scriptId = candidate.scriptId,
+                sourceShortName = com.olbyine.music.data.SourceShortNames.resolve(app.lxScripts.all(), candidate.scriptId),
+            )
+        }
+
+        val all = (pick.all.ifEmpty { listOf(pick.candidate) }).map(::convert)
+        val best = convert(pick.candidate)
+        val settings = settingsRepository.settings.value
+        val config = com.olbyine.music.data.DownloadFileNameConfig(
+            settings.downloadFileNameModules,
+            settings.downloadFileNameSeparator,
+        )
+        val base = com.olbyine.music.data.BestLinkFormat.toSearchResult(
+            title = title,
+            artist = artist,
+            album = album,
+            albumArtist = albumArtist,
+            year = year,
+            trackNumber = trackNumber,
+            durationMs = durationMs,
+            bestCandidate = best,
+            allCandidates = all,
+            config = config,
+            generatedAt = System.currentTimeMillis(),
+            checkedSources = pick.checkedPlatforms,
+            totalSources = pick.checkedPlatforms,
+            platformCoverage = pick.coverage,
+            checkedPlatforms = pick.checkedPlatforms,
+            matchedPlatforms = pick.matchedPlatforms,
+        )
+        val settingsNow = settingsRepository.settings.value
+        val relayUrl = com.olbyine.music.data.BestLinkRelay.acceleratedUrl(
+            baseUrl = settingsNow.relayBaseUrl,
+            secret = settingsNow.relaySecret,
+            targetUrl = base.best.url,
+            headers = base.best.headers,
+            fileName = base.suggestedFileName,
+        ).orEmpty()
+        return if (relayUrl.isBlank()) base else base.copy(
+            relayUrl = relayUrl,
+            relayHasHeaders = com.olbyine.music.data.BestLinkFormat.needsHeaders(base.best),
+        )
+    }
+
+    private fun guessConnections(candidate: com.olbyine.music.data.LxCandidate): Int =
+        candidate.connectionsHint.takeIf { it > 1 }
+            ?: if (candidate.rangeSupported == true) 8 else 1
+
+    private fun deliverFound(result: com.olbyine.music.data.BestLinkSearchResult, context: LinkLookupContext) {
+        currentLinkResult = result
+        currentLinkContext = context
+        val settings = settingsRepository.settings.value
+        when (com.olbyine.music.data.DownloadMethod.normalize(settings.downloadMethod)) {
+            com.olbyine.music.data.DownloadMethod.PERFECT -> {
+                _bestLinkState.value = BestLinkUiState.Idle
+                performDirectDownload(result, context)
+            }
+            com.olbyine.music.data.DownloadMethod.IN_APP -> {
+                _bestLinkState.value = BestLinkUiState.Idle
+                performDirectDownload(result, context)
+            }
+            com.olbyine.music.data.DownloadMethod.COPY_LINK -> {
+                if (com.olbyine.music.data.BestLinkFormat.needsHeaders(result.best)) {
+                    _bestLinkState.value = BestLinkUiState.Found(
+                        result,
+                        "此链接需要请求头（${com.olbyine.music.data.BestLinkFormat.headerNames(result.best)}），直接复制纯直链到外部工具可能无法下载；请用「复制给下载器」。",
+                    )
+                } else if (copyTextToClipboard(result.best.url, "最佳音质直链")) {
+                    _bestLinkState.value = BestLinkUiState.Idle
+                    currentLinkResult = null
+                    currentLinkContext = null
+                    message.value = "已复制「${result.title}」最佳直链（${com.olbyine.music.data.BestLinkFormat.qualityLabel(result.best.level)} · ${result.best.origin}）；直链可能过期，过期后请重新点下载生成。"
+                    finishUnifiedNeteaseBatchStep(context.song?.id)
+                } else {
+                    _bestLinkState.value = BestLinkUiState.Found(result, "系统剪贴板不可用，请长按直链手动复制。")
+                }
+            }
+            com.olbyine.music.data.DownloadMethod.EXTERNAL -> {
+                val pkg = settings.externalDownloaderPackage
+                val label = settings.externalDownloaderLabel.ifBlank {
+                    if (pkg.isNotBlank()) com.olbyine.music.data.ExternalDownloader.labelOf(app, pkg).ifBlank { pkg } else ""
+                }
+                if (pkg.isBlank() || !com.olbyine.music.data.ExternalDownloader.isInstalled(app, pkg)) {
+                    _bestLinkState.value = BestLinkUiState.Idle
+                    val reason = if (pkg.isBlank()) "还没有选择外部下载工具，请选择要用来下载「${result.title}」的应用；选完会继续当前歌曲。"
+                    else "之前选择的下载工具「${label.ifBlank { pkg }}」已卸载或不可用，请重新选择；选完会继续「${result.title}」的下载。"
+                    showToolPicker("选择下载工具", reason, PendingToolResume(result = result, context = context))
+                    return
+                }
+                if (com.olbyine.music.data.BestLinkFormat.needsHeaders(result.best)) {
+                    _bestLinkState.value = BestLinkUiState.ConfirmWake(result, label.ifBlank { pkg })
+                    return
+                }
+                launchExternalDownloader(result, context, pkg, label.ifBlank { pkg })
+            }
+            else -> _bestLinkState.value = BestLinkUiState.Found(result)
+        }
+    }
+
+    private fun launchExternalDownloader(
+        result: com.olbyine.music.data.BestLinkSearchResult,
+        context: LinkLookupContext,
+        packageName: String,
+        label: String,
+    ) = launchUrlToDownloader(result, context, packageName, label, result.best.url, accelerated = false)
+
+    private fun launchUrlToDownloader(
+        result: com.olbyine.music.data.BestLinkSearchResult,
+        context: LinkLookupContext,
+        packageName: String,
+        label: String,
+        url: String,
+        accelerated: Boolean,
+    ) {
+        val launched = com.olbyine.music.data.ExternalDownloader.launch(
+            context = app,
+            packageName = packageName,
+            url = url,
+            fileName = result.suggestedFileName,
+            title = "${result.title} - ${result.artist}",
+        )
+        if (launched.isSuccess) {
+            registerExternalTagTask(result, context, accelerated)
+            scheduleExternalTagPoll()
+            finishUnifiedNeteaseBatchStep(context.song?.id)
+            _bestLinkState.value = BestLinkUiState.Idle
+            currentLinkResult = null
+            currentLinkContext = null
+            message.value = if (accelerated) {
+                "已唤醒「$label」下载「${result.title}」的加速直链；建议下载器开 16-32 线程并在设置里调大分段大小，不要用 128 线程空耗额度"
+            } else {
+                "已唤醒「$label」下载「${result.title}」的原始直链（建议在下载器里开 16-32 线程分段）；直链可能过期，若对方未开始下载请重新点下载生成新链接"
+            }
+        } else {
+            val reason = launched.exceptionOrNull()?.message ?: "唤醒「$label」失败"
+            currentLinkResult = result
+            currentLinkContext = context
+            _bestLinkState.value = BestLinkUiState.Found(
+                result,
+                "$reason。可复制直链、换一个下载工具，或改用软件内下载。",
+            )
+        }
+    }
+
+    fun launchAcceleratedDownloader() {
+        val result = currentLinkResult ?: return
+        val context = currentLinkContext ?: return
+        if (result.relayUrl.isBlank()) {
+            message.value = "尚未配置加速中继地址与密钥，暂不能唤醒加速直链"
+            return
+        }
+        val settings = settingsRepository.settings.value
+        val pkg = settings.externalDownloaderPackage
+        val label = settings.externalDownloaderLabel.ifBlank {
+            if (pkg.isNotBlank()) com.olbyine.music.data.ExternalDownloader.labelOf(app, pkg).ifBlank { pkg } else ""
+        }
+        if (pkg.isBlank() || !com.olbyine.music.data.ExternalDownloader.isInstalled(app, pkg)) {
+            _bestLinkState.value = BestLinkUiState.Idle
+            showToolPicker(
+                "选择下载工具",
+                "请选择用来下载「${result.title}」加速直链的应用；选完会继续当前歌曲。",
+                PendingToolResume(result, context, accelerated = true),
+            )
+            return
+        }
+        launchUrlToDownloader(result, context, pkg, label.ifBlank { pkg }, result.relayUrl, accelerated = true)
+    }
+
+    /** 外部下载器唤醒成功后登记“下载后补写标签”任务；补写只在手机本地完成，Worker 零额外请求。 */
+    private fun registerExternalTagTask(
+        result: com.olbyine.music.data.BestLinkSearchResult,
+        context: LinkLookupContext,
+        accelerated: Boolean,
+    ) {
+        if (result.best.sizeBytes <= 0L) return
+        val song = context.song
+        val task = context.task
+        val track = context.track
+        val albumArtist = task?.albumArtist?.takeIf { it.isNotBlank() }
+            ?: track?.albumArtist?.takeIf { it.isNotBlank() }
+            ?: song?.artists?.firstOrNull().orEmpty()
+        val year = task?.year?.takeIf { it > 0 } ?: (track?.year ?: 0)
+        val trackNumber = task?.trackNumber?.takeIf { it > 0 } ?: (track?.trackNumber ?: 0)
+        val source = task?.source?.takeIf { it.isNotBlank() }.orEmpty()
+        val songId = task?.songId?.takeIf { it > 0 } ?: song?.id ?: 0L
+        val coverUrl = song?.coverUrl?.takeIf { it.isNotBlank() }
+            ?: task?.coverUrl?.takeIf { it.isNotBlank() }
+            ?: track?.artworkUrl.orEmpty()
+        val item = com.olbyine.music.data.ExternalTagTask(
+            fileName = result.suggestedFileName,
+            sizeBytes = result.best.sizeBytes,
+            createdAt = System.currentTimeMillis(),
+            title = result.title,
+            artist = result.artist,
+            album = result.album,
+            albumArtist = albumArtist,
+            year = year,
+            trackNumber = trackNumber,
+            coverUrl = coverUrl,
+            source = source,
+            songId = songId,
+            originPlatform = result.best.platform,
+            level = result.best.level,
+            accelerated = accelerated,
+        )
+        runCatching { com.olbyine.music.data.ExternalTagStore.add(app, item) }
+        updateExternalTagNotice()
+    }
+
+    private fun updateExternalTagNotice(extra: String = "") {
+        val pending = runCatching { com.olbyine.music.data.ExternalTagStore.all(app) }.getOrDefault(emptyList())
+        val base = if (pending.isEmpty()) {
+            extra
+        } else {
+            val head = "下载完成后补标签：待处理 ${pending.size} 个（${pending.joinToString("；") { it.fileName }}）。下载完成后回到应用自动扫描 Download/Music，按建议文件名+大小匹配后补写标签/封面/歌词；也可点「立即扫描补标签」。"
+            if (extra.isBlank()) head else "$extra\n$head"
+        }
+        _externalTagNotice.value = base
+    }
+
+    private fun scheduleExternalTagPoll() {
+        externalTagPollJob?.cancel()
+        externalTagPollJob = viewModelScope.launch {
+            repeat(300) {
+                delay(3000L)
+                val pending = runCatching { com.olbyine.music.data.ExternalTagStore.all(app) }.getOrDefault(emptyList())
+                if (pending.isEmpty()) return@launch
+                val left = scanPendingExternalTagsNowInternal(showMessage = false)
+                if (left == 0) return@launch
+            }
+        }
+    }
+
+    /** 回到前台时调用：扫描外部下载器刚下完的文件并补写标签（手机本地完成）。 */
+    fun scanPendingExternalTags(showMessage: Boolean = false) {
+        if (externalTagScanJob?.isActive == true) return
+        externalTagScanJob = viewModelScope.launch { scanPendingExternalTagsNowInternal(showMessage) }
+    }
+
+    /** 结果页「立即扫描补标签」按钮：明确提示补写结果或权限/匹配失败原因。 */
+    fun scanPendingExternalTagsNow() { scanPendingExternalTags(showMessage = true) }
+
+    private suspend fun scanPendingExternalTagsNowInternal(showMessage: Boolean): Int {
+        val pending = withContext(Dispatchers.IO) {
+            runCatching { com.olbyine.music.data.ExternalTagStore.all(app) }.getOrDefault(emptyList())
+        }
+        if (pending.isEmpty()) {
+            if (showMessage) message.value = "没有待补标签的外部下载任务"
+            updateExternalTagNotice()
+            return 0
+        }
+        val lines = ArrayList<String>()
+        var remaining = 0
+        var completed = 0
+        for (item in pending) {
+            val match = withContext(Dispatchers.IO) {
+                runCatching { com.olbyine.music.data.ExternalTagScanner.find(app, item) }
+                    .getOrElse { com.olbyine.music.data.ExternalTagScanner.MatchResult(reason = "扫描失败：${it.message ?: "存储不可访问"}") }
+            }
+            if (match.ambiguous.isNotEmpty()) {
+                remaining++
+                lines += "未补写「${item.title}」：${match.reason}（${match.ambiguous.joinToString("、") { it.name }}），请保留一个或手动改名后重试"
+                continue
+            }
+            val file = match.file
+            if (file == null) {
+                val expired = System.currentTimeMillis() - item.createdAt > 7L * 24 * 3600 * 1000
+                if (expired) {
+                    lines += "已过期移除「${item.title}」：${match.reason}"
+                    runCatching { com.olbyine.music.data.ExternalTagStore.remove(app, item.id) }
+                } else {
+                    remaining++
+                    lines += "待检测「${item.title}」：${match.reason}"
+                }
+                continue
+            }
+            val format = withContext(Dispatchers.IO) { com.olbyine.music.data.AudioFileTagWriter.detectFormat(file, file.extension) }
+            if (!com.olbyine.music.data.AudioFileTagWriter.isSupported(format)) {
+                val limitation = when (format) {
+                    "ogg" -> "OGG/Opus 暂不支持写入标签（未修改原文件）；请改用软件内下载或转 FLAC/MP3 后再试"
+                    "aiff" -> "AIFF 暂不支持写入标签（未修改原文件）"
+                    else -> "格式 ${format.ifBlank { "未知" }} 暂不支持写入标签（未修改原文件）"
+                }
+                lines += "${item.title}（${file.name}）：$limitation"
+                runCatching { com.olbyine.music.data.ExternalTagStore.remove(app, item.id) }
+                continue
+            }
+            val cover = if (item.coverUrl.isNotBlank()) withContext(Dispatchers.IO) {
+                runCatching { fetchExternalTagCover(item.coverUrl) }.getOrNull()
+            } else null
+            val lyrics = withContext(Dispatchers.IO) { runCatching { fetchExternalTagLyrics(item) }.getOrNull().orEmpty() }
+            val values = com.olbyine.music.data.AudioFileTagValues(
+                title = item.title,
+                artist = item.artist,
+                album = item.album,
+                albumArtist = item.albumArtist,
+                trackNumber = item.trackNumber,
+                year = item.year,
+                cover = cover,
+                lyrics = lyrics,
+            )
+            val options = com.olbyine.music.data.AudioFileTagWriteOptions(
+                writeText = true,
+                writeCover = cover != null,
+                writeLyrics = lyrics.isNotBlank(),
+                overwriteTags = true,
+                overwriteCover = cover != null,
+                overwriteLyrics = lyrics.isNotBlank(),
+            )
+            val result = withContext(Dispatchers.IO) {
+                runCatching { com.olbyine.music.data.AudioFileTagWriter.write(file, values, options) }
+                    .getOrElse { com.olbyine.music.data.AudioFileTagWriteResult(false, "写入异常：${it.message ?: "未知错误"}；原文件未改动", format = format) }
+            }
+            if (!result.success) {
+                remaining++
+                lines += "补写失败「${item.title}」(${file.name})：${result.message}${if (!file.canWrite()) "（文件只读/未授权所有文件访问）" else ""}"
+                continue
+            }
+            val snap = result.readback ?: withContext(Dispatchers.IO) { com.olbyine.music.data.AudioFileTagWriter.read(file) }
+            val missing = ArrayList<String>()
+            if (snap?.title.isNullOrBlank()) missing += "歌名"
+            if (snap?.artist.isNullOrBlank()) missing += "歌手"
+            if (cover != null && (snap?.coverBytes ?: 0) <= 0) missing += "封面"
+            if (lyrics.isNotBlank() && snap?.lyrics.isNullOrBlank()) missing += "歌词"
+            val detail = buildString {
+                append("已补写（读回核对通过，音频 SHA-256 一致）：${file.name}；${format.uppercase()} 标题/歌手/专辑")
+                if (cover != null) append("、封面 ${(snap?.coverBytes ?: 0) / 1024}KB") else append("；封面未取到")
+                if (lyrics.isNotBlank()) append("、歌词 ${snap?.lyrics?.length ?: 0} 字${if (snap?.timedLyrics == true) "（带时间轴）" else ""}") else append("；无歌词（未阻塞）")
+                if (missing.isNotEmpty()) append("；缺：${missing.joinToString("、")}")
+            }
+            completed++
+            runCatching { com.olbyine.music.data.ExternalTagStore.remove(app, item.id) }
+            lines += "「${item.title}」$detail"
+        }
+        updateExternalTagNotice(lines.joinToString("\n"))
+        if (showMessage) {
+            message.value = if (completed > 0) {
+                lines.lastOrNull { it.contains("已补写") } ?: "已扫描：${lines.size} 项"
+            } else {
+                lines.firstOrNull() ?: "未发现可补写的下载文件"
+            }
+        }
+        return remaining
+    }
+
+    private fun fetchExternalTagCover(url: String): ByteArray? {
+        if (!url.startsWith("http")) return null
+        val client = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+        val request = okhttp3.Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+            .build()
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val bytes = response.body?.bytes() ?: return null
+            if (bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) null else bytes
+        }
+    }
+
+    private suspend fun fetchExternalTagLyrics(item: com.olbyine.music.data.ExternalTagTask): String {
+        if (item.songId <= 0L) return ""
+        val stored = runCatching {
+            when {
+                item.source == "kw" -> app.kuwo.lyrics(item.songId)
+                else -> app.netease.lyrics(item.songId)
+            }
+        }.getOrNull() ?: return ""
+        // 与软件内下载同一口径：带时间轴 LRC 优先、逐字转行级、翻译合并；无歌词不阻塞
+        return com.olbyine.music.data.DownloadLyrics.format(stored)?.text.orEmpty()
+    }
+
+    fun copyBestUrl(): Boolean {
+        val result = currentLinkResult ?: return false
+        val ok = copyTextToClipboard(result.best.url, "最佳音质直链")
+        message.value = if (ok) "已复制纯直链，可直接粘贴到下载工具" else "复制失败：系统剪贴板不可用"
+        return ok
+    }
+
+    fun copyBestToDownloader(): Boolean {
+        val result = currentLinkResult ?: return false
+        val connections = 16
+        val text = com.olbyine.music.data.BestLinkFormat.aria2Command(result.best, result.best.url, connections)
+        val ok = copyTextToClipboard(text, "直链与请求头")
+        message.value = if (ok) "已复制给下载器（aria2c 多线程命令，-x 16 -s 16，含必需请求头）" else "复制失败：系统剪贴板不可用"
+        return ok
+    }
+
+    fun copyAcceleratedLink(): Boolean {
+        val result = currentLinkResult ?: return false
+        val url = result.relayUrl
+        if (url.isBlank()) return false
+        val ok = copyTextToClipboard(url, "加速直链")
+        message.value = if (ok) "已复制加速直链（短时效签名，过期请重新生成）" else "复制失败：系统剪贴板不可用"
+        return ok
+    }
+
+    fun copyAcceleratedToDownloader(): Boolean {
+        val result = currentLinkResult ?: return false
+        val url = result.relayUrl
+        if (url.isBlank()) return false
+        val text = com.olbyine.music.data.BestLinkFormat.aria2Command(
+            result.best.copy(headers = emptyList()), url, 16,
+        )
+        val ok = copyTextToClipboard(text, "加速直链")
+        message.value = if (ok) "已复制加速直链的 aria2c 命令（-x 16 -s 16，请求头由中继在服务端带上）" else "复制失败：系统剪贴板不可用"
+        return ok
+    }
+
+    fun copyCandidateUrl(url: String) {
+        val result = currentLinkResult
+        val candidate = result?.otherCandidates?.firstOrNull { it.url == url } ?: result?.best?.takeIf { it.url == url }
+        val ok = copyTextToClipboard(url, "候选直链")
+        message.value = if (!ok) "复制失败：系统剪贴板不可用" else if (candidate != null) {
+            "已复制候选直链（${com.olbyine.music.data.BestLinkFormat.qualityLabel(candidate.level)} · ${candidate.origin}）"
+        } else "已复制候选直链"
+    }
+
+    fun copyLocalPath(path: String) {
+        val ok = copyTextToClipboard(path, "本地文件路径")
+        message.value = if (ok) "已复制本地文件路径" else "复制失败：系统剪贴板不可用"
+    }
+
+    private fun copyTextToClipboard(text: String, label: String): Boolean = runCatching {
+        val clipboard = app.getSystemService(android.content.ClipboardManager::class.java) ?: return false
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+        true
+    }.getOrDefault(false)
+
+    fun confirmWakeWithHeaders() {
+        val result = currentLinkResult ?: return
+        val context = currentLinkContext ?: return
+        val settings = settingsRepository.settings.value
+        val pkg = settings.externalDownloaderPackage
+        val label = settings.externalDownloaderLabel.ifBlank {
+            if (pkg.isNotBlank()) com.olbyine.music.data.ExternalDownloader.labelOf(app, pkg).ifBlank { pkg } else ""
+        }
+        if (pkg.isBlank() || !com.olbyine.music.data.ExternalDownloader.isInstalled(app, pkg)) {
+            _bestLinkState.value = BestLinkUiState.Idle
+            showToolPicker("选择下载工具", "之前选择的下载工具已失效，请重新选择；选完会继续「${result.title}」的下载。", PendingToolResume(result, context))
+            return
+        }
+        launchExternalDownloader(result, context, pkg, label.ifBlank { pkg })
+    }
+
+    fun openToolPickerForCurrentResult() {
+        val result = currentLinkResult ?: return
+        val context = currentLinkContext ?: return
+        _bestLinkState.value = BestLinkUiState.Idle
+        showToolPicker("选择下载工具", "请选择用来下载「${result.title}」的应用；选完会继续当前歌曲。", PendingToolResume(result, context))
+    }
+
+    fun downloadCurrentBestLink() {
+        val result = currentLinkResult ?: return
+        val context = currentLinkContext ?: return
+        dismissBestLink()
+        performDirectDownload(result, context)
+    }
+
+    private fun showToolPicker(title: String, message: String, resume: PendingToolResume) {
+        pendingToolResume = resume
+        _toolPicker.value = ToolPickerUiState(title, message)
+    }
+
+    fun chooseExternalDownloaderFromPrompt(packageName: String, label: String) {
+        settingsRepository.setExternalDownloader(packageName, label)
+        _toolPicker.value = null
+        val resume = pendingToolResume
+        pendingToolResume = null
+        if (resume == null) {
+            message.value = "已选择外部下载工具：${label.ifBlank { packageName }}"
+            return
+        }
+        val context = resume.context ?: return
+        val result = resume.result
+        if (result != null) {
+            currentLinkResult = result
+            currentLinkContext = context
+            if (resume.accelerated && result.relayUrl.isNotBlank()) {
+                launchUrlToDownloader(result, context, packageName, label.ifBlank { packageName }, result.relayUrl, accelerated = true)
+            } else {
+                deliverFound(result, context)
+            }
+        } else {
+            handleLinkRequest(context)
+        }
+    }
+
+    fun cancelToolPick() {
+        _toolPicker.value = null
+        val resume = pendingToolResume
+        pendingToolResume = null
+        val result = resume?.result
+        val context = resume?.context
+        if (result != null && context != null) {
+            currentLinkResult = result
+            currentLinkContext = context
+            _bestLinkState.value = BestLinkUiState.Found(result, "已取消选择下载工具，仍可复制直链、改用软件内下载或重新选择工具。")
+        } else {
+            message.value = "已取消下载"
+        }
+    }
+
+    /** 从直链结果页「仍用软件内下载」：直接用验活后的最佳直链落盘，完整保留文件名格式、标签、封面、歌词。 */
+    private fun performDirectDownload(result: com.olbyine.music.data.BestLinkSearchResult, context: LinkLookupContext) {
+        val key = if (context.kind == com.olbyine.music.data.LinkRequestKind.NETEASE && context.song != null) {
+            context.song.id
+        } else {
+            context.task?.key ?: com.olbyine.music.data.LxDownloads.keyOf(context.track?.id ?: result.best.url)
+        }
+        if (isDownloading(key)) {
+            message.value = "「${result.title}」正在下载中"
+            finishUnifiedNeteaseBatchStep(context.song?.id)
+            return
+        }
+        val settings = settingsRepository.settings.value
+        val existing = _downloadRecords.value.any { it.songId == key && it.audioUri.isNotBlank() }
+        if (existing) {
+            if (settings.downloadSkipDuplicates) {
+                message.value = "「${result.title}」已经下载过，已跳过"
+                finishUnifiedNeteaseBatchStep(context.song?.id)
+                return
+            }
+            if (settings.downloadAskDuplicates) {
+                pendingDirectDownload = PendingDirectDownload(key, result, context)
+                val pseudo = context.song ?: com.olbyine.music.data.NeteaseSong(
+                    id = key,
+                    title = result.title,
+                    artists = listOf(result.artist),
+                    album = result.album,
+                    durationMs = 0L,
+                    coverUrl = null,
+                    unavailable = false,
+                )
+                _duplicateDownloads.update { it + DuplicateDownloadPrompt(listOf(pseudo), result.best.level) }
+                return
+            }
+        }
+        actuallyStartDirectDownload(key, result, context)
+    }
+
+    private fun actuallyStartDirectDownload(
+        key: Long,
+        result: com.olbyine.music.data.BestLinkSearchResult,
+        context: LinkLookupContext,
+    ) {
+        val song = context.song
+        val task = context.task
+        val track = context.track
+        val settings = settingsRepository.settings.value
         val saveLyrics = settings.neteaseDownloadLyrics
         val saveCover = settings.neteaseDownloadCover
+        val embedLyrics = settings.downloadEmbedLyrics
         val fileNameConfig = com.olbyine.music.data.DownloadFileNameConfig(
             settings.downloadFileNameModules,
             settings.downloadFileNameSeparator,
         )
+        directLinkResults[key] = result to context
+        if (song != null) downloadSongs[key] = song
+        if (task != null && song == null) lxDownloadTasks[key] = task
+        val albumArtist = task?.albumArtist?.takeIf { it.isNotBlank() }
+            ?: track?.albumArtist?.takeIf { it.isNotBlank() }
+            ?: song?.artists?.firstOrNull().orEmpty()
+        val year = task?.year?.takeIf { it > 0 } ?: (track?.year ?: 0)
+        val trackNumber = task?.trackNumber?.takeIf { it > 0 } ?: (track?.trackNumber ?: 0)
+        val durationMs = task?.durationMs?.takeIf { it > 0 } ?: song?.durationMs?.takeIf { it > 0 } ?: (track?.durationMs ?: 0L)
+        val coverUrl = song?.coverUrl ?: task?.coverUrl ?: track?.artworkUrl.orEmpty()
+        val relayUrl = result.relayUrl.orEmpty()
+        val routePref = settings.downloadRoute
+        val useRelay = relayUrl.isNotBlank() && (routePref == "relay" || (routePref == "auto" && result.best.rangeSupported != false))
+        val downloadUrl = if (useRelay) relayUrl else result.best.url
+        val routeLabel = if (useRelay) "加速直链（中继）" else "原始直连"
+        val threadCount = settings.downloadThreads.coerceIn(1, 32)
         val existing = _neteaseDownloads.value[key]
         val resumeBytes = if (existing?.paused == true) existing.bytes else 0L
         _neteaseDownloads.update {
             it + (key to NeteaseDownloadState(
                 songId = key,
-                title = task.title,
-                level = level,
+                title = result.title,
+                level = result.best.level,
                 bytes = resumeBytes,
+                threads = threadCount,
+                route = routeLabel,
+                stage = "生成加速链接" ,
             ))
         }
-        app.downloadNotifier.progress(key, task.title, resumeBytes, 0L)
-        if (resumeBytes <= 0L) message.value = "正在比对「${task.title}」各接口的实际音质…"
+        app.downloadNotifier.progress(key, result.title, resumeBytes, 0L)
+        downloadStartMs[key] = System.currentTimeMillis()
         val job = viewModelScope.launch {
             try {
-                val source = withContext(Dispatchers.IO) {
-                    com.olbyine.music.data.LxDownloads.resolveBest(app, task, level)
-                }
-                if (source.candidates > 1) {
-                    _neteaseDownloads.update { map ->
-                        val current = map[key] ?: return@update map
-                        map + (key to current.copy(level = source.level))
+                _neteaseDownloads.update { map -> map + (key to (map[key] ?: NeteaseDownloadState(key, result.title, result.best.level)).copy(stage = "下载中（$routeLabel · ${threadCount} 线程）", route = routeLabel, threads = threadCount)) }
+                val lyrics = if (saveLyrics || embedLyrics) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            when {
+                                task != null && song == null && task.source == "kw" -> app.kuwo.lyrics(task.songId)
+                                song != null -> app.netease.lyrics(song.id)
+                                task != null -> app.netease.lyrics(task.songId)
+                                else -> null
+                            }
+                        }.getOrNull()
                     }
-                }
+                } else null
                 var lastReport = 0L
-                val result = app.neteaseDownloader.downloadStream(
+                val downloaded = app.neteaseDownloader.downloadStream(
                     com.olbyine.music.data.StreamDownloadRequest(
                         key = key,
-                        title = task.title,
-                        artist = task.artist,
-                        album = task.album,
-                        albumArtist = task.albumArtist.ifBlank { task.artist.substringBefore("、").substringBefore("/").trim() },
-                        durationMs = task.durationMs,
-                        coverUrl = source.coverUrl.orEmpty(),
-                        url = source.url,
-                        level = source.level,
-                        sizeBytes = source.sizeBytes,
-                        type = source.type,
-                        sourcePlatform = source.origin.ifBlank { if (task.source == "wy") "网易云音乐" else "酷我音乐" },
-                        year = task.year,
-                        trackNumber = task.trackNumber,
+                        title = result.title,
+                        artist = result.artist,
+                        album = result.album,
+                        albumArtist = albumArtist,
+                        durationMs = durationMs,
+                        coverUrl = coverUrl,
+                        url = downloadUrl,
+                        level = result.best.level,
+                        sizeBytes = result.best.sizeBytes,
+                        type = result.best.format,
+                        sourcePlatform = result.best.origin,
+                        sourceShortName = result.best.sourceShortName,
+                        year = year,
+                        trackNumber = trackNumber,
+                        sampleRateHz = result.best.sampleRateHz,
+                        headers = result.best.headers,
+                        rangeSupported = result.best.rangeSupported == true,
+                        connectionsHint = result.best.connectionsHint,
                     ),
-                    lyrics = if (saveLyrics) source.lyrics else null,
+                    lyrics = lyrics,
                     saveLyrics = saveLyrics,
                     saveCover = saveCover,
+                    embedLyrics = embedLyrics,
                     fileNameConfig = fileNameConfig,
+                    threads = threadCount,
+                    onStage = { stage ->
+                        _neteaseDownloads.update { map ->
+                            val current = map[key] ?: return@update map
+                            map + (key to current.copy(stage = stage))
+                        }
+                    },
                 ) { written, total ->
                     val now = System.currentTimeMillis()
                     if (now - lastReport < 350L && (total <= 0L || written < total)) return@downloadStream
                     lastReport = now
                     val fraction = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
+                    val nowMs = System.currentTimeMillis()
                     _neteaseDownloads.update { map ->
                         val current = map[key] ?: return@update map
-                        map + (key to current.copy(progress = fraction, bytes = written, totalBytes = total, paused = false))
+                        val elapsed = ((nowMs - (downloadStartMs[key] ?: nowMs)).coerceAtLeast(1L)).toDouble() / 1000.0
+                        val speed = if (written > 0) (written / elapsed).toLong() else current.speedBytesPerSec
+                        val eta = if (speed > 0 && total > written) (total - written) / speed else 0L
+                        map + (key to current.copy(progress = fraction, bytes = written, totalBytes = total, paused = false, speedBytesPerSec = speed, etaSeconds = eta, stage = "下载中（$routeLabel · ${threadCount} 线程）"))
                     }
-                    app.downloadNotifier.progress(key, task.title, written, total)
+                    app.downloadNotifier.progress(key, result.title, written, total)
                 }
                 app.downloadRecords.add(
                     com.olbyine.music.data.DownloadRecord(
                         songId = key,
-                        title = task.title,
-                        artist = task.artist,
-                        album = task.album,
-                        fileName = result.fileName,
-                        folder = result.folder,
-                        bytes = result.bytes,
-                        level = result.level,
-                        audioUri = result.audioUri,
-                        lyricsUri = result.lyricsUri,
-                        coverUri = result.coverUri,
+                        title = result.title,
+                        artist = result.artist,
+                        album = result.album,
+                        fileName = downloaded.fileName,
+                        folder = downloaded.folder,
+                        bytes = downloaded.bytes,
+                        level = downloaded.level,
+                        audioUri = downloaded.audioUri,
+                        lyricsUri = downloaded.lyricsUri,
+                        coverUri = downloaded.coverUri,
                         at = System.currentTimeMillis(),
-                        tagged = result.tagged,
-                        coverEmbedded = result.coverEmbedded,
+                        tagged = downloaded.tagged,
+                        coverEmbedded = downloaded.coverEmbedded,
+                        lyricsEmbedded = downloaded.lyricsEmbedded,
                     ),
                 )
                 _downloadRecords.value = app.downloadRecords.all()
                 _neteaseDownloads.update { map ->
-                    val current = map[key] ?: NeteaseDownloadState(key, task.title, result.level)
-                    map + (key to current.copy(progress = 1f, done = true, fileName = result.fileName, bytes = result.bytes))
+                    val current = map[key] ?: NeteaseDownloadState(key, result.title, downloaded.level)
+                    map + (key to current.copy(progress = 1f, done = true, fileName = downloaded.fileName, bytes = downloaded.bytes, stage = "完成", etaSeconds = 0L))
                 }
                 val summary = buildString {
-                    append(com.olbyine.music.data.KuwoClient.qualityShortLabel(result.level))
-                    if (source.sizeBytes > 0L) append(" · ${humanBytes(source.sizeBytes)}")
-                    if (source.candidates > 1) append(" · 比对 ${source.candidates} 个直链")
-                    if (source.origin.isNotBlank()) append(" · ${source.origin}")
-                    if (result.tagged) append(" · 已写入标签")
-                    if (result.coverEmbedded) append("和封面")
-                    if (result.coverUri != null) append(" · 封面已单独保存")
-                    if (result.lyricsSaved) append(" · 含歌词")
+                    append(com.olbyine.music.data.BestLinkFormat.qualityLabel(downloaded.level))
+                    if (result.best.sizeBytes > 0L) append(" · ${com.olbyine.music.data.BestLinkFormat.formatBytes(result.best.sizeBytes)}")
+                    append(" · ${result.best.origin}")
+                    if (downloaded.tagged) append(" · 已写入标签")
+                    if (downloaded.coverEmbedded) append("和封面")
+                    if (downloaded.coverUri != null) append(" · 封面已单独保存")
+                    if (downloaded.lyricsSaved) append(" · 另存 .lrc 歌词")
+                    append(" · ${downloaded.lyricsSummary()}")
                 }
-                app.downloadNotifier.done(key, task.title, summary)
-                message.value = "已下载「${task.title}」· $summary · ${result.folder}"
+                app.downloadNotifier.done(key, result.title, summary)
+                message.value = "已下载「${result.title}」· $summary · ${downloaded.folder}"
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 _neteaseDownloads.update { map ->
-                    val current = map[key] ?: NeteaseDownloadState(key, task.title, level)
+                    val current = map[key] ?: NeteaseDownloadState(key, result.title, result.best.level)
                     map + (key to current.copy(failed = true))
                 }
                 val reason = error.message ?: "下载失败"
-                app.downloadNotifier.failed(key, task.title, reason)
+                app.downloadNotifier.failed(key, result.title, reason)
                 message.value = reason
             } finally {
                 downloadJobs.remove(key)
+                finishUnifiedNeteaseBatchStep(context.song?.id)
             }
         }
         downloadJobs[key] = job
     }
+
+    private fun isLxDownloading(key: Long): Boolean =
+        _neteaseDownloads.value[key]?.let { !it.done && !it.failed && !it.paused } == true
 
     fun searchKuwo(query: String) {
         _kuwo.value = _kuwo.value.copy(query = query, searching = true, message = null)
@@ -2791,6 +3686,118 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openBatchTags(ids: Collection<String>) {
+        val chosen = uiState.value.tracks.filter { it.id in ids }
+        if (chosen.isEmpty()) { showMessage("没有选中可编辑的本地歌曲"); return }
+        _batchTag.update { it.copy(visible = true, loading = true, report = null, undoReport = null, message = "正在读取 ${chosen.size} 首歌曲的标签…", preview = null) }
+        viewModelScope.launch {
+            val items = ArrayList<com.olbyine.music.data.BatchTagItem>()
+            val skipped = ArrayList<String>()
+            withContext(Dispatchers.IO) {
+                chosen.forEach { track ->
+                    val local = runCatching { LocalFileTagStorage.resolve(app, track.uri) }.getOrNull()
+                    val file = local?.file?.takeIf { it.isFile && it.canRead() && it.canWrite() }
+                    if (file == null) { skipped += "${track.title}（非可直写文件路径，请用单曲「写入文件标签」走授权）"; return@forEach }
+                    val snap = runCatching { AudioFileTagWriter.read(file) }.getOrNull()
+                    if (snap == null) { skipped += "${track.title}（${file.name}：格式不支持或读取失败）"; return@forEach }
+                    items += com.olbyine.music.data.BatchTagItem(track.id, file, file.name, snap)
+                }
+            }
+            batchTagItems = items
+            batchTagMatches = emptyMap()
+            val preview = com.olbyine.music.data.BatchTagEngine.preview(items)
+            _batchTag.update { it.copy(loading = false, preview = preview, canUndo = batchTagUndo.isNotEmpty(),
+                message = buildString {
+                    append("可批量处理 ${items.size} 首；不支持的已跳过 ${skipped.size} 首")
+                    if (skipped.isNotEmpty()) append("：").append(skipped.take(3).joinToString("；")).append(if (skipped.size > 3) "…" else "")
+                }) }
+        }
+    }
+
+    fun updateBatchCommon(album: String? = null, artist: String? = null, year: String? = null, genre: String? = null) {
+        _batchTag.update { st ->
+            val next = st.copy(commonAlbum = album ?: st.commonAlbum, commonArtist = artist ?: st.commonArtist, commonYear = year ?: st.commonYear, commonGenre = genre ?: st.commonGenre)
+            next.copy(preview = com.olbyine.music.data.BatchTagEngine.preview(batchTagItems, batchTagCommon(next), batchTagMatches))
+        }
+    }
+
+    private fun batchTagCommon(st: BatchTagUiState = _batchTag.value) = com.olbyine.music.data.BatchTagCommon(
+        album = st.commonAlbum.trim(), artist = st.commonArtist.trim(), year = st.commonYear.toIntOrNull() ?: 0, genre = st.commonGenre.trim(),
+    )
+
+    fun scrapeBatchTags() {
+        if (batchTagItems.isEmpty()) return
+        _batchTag.update { it.copy(scraping = true, failedScrape = emptyList(), message = "正在逐首在线刮削 ${batchTagItems.size} 首（每首 6 秒超时，失败会列在结果里，可再次点批量刮削重试）…") }
+        viewModelScope.launch {
+            val matches = java.util.concurrent.ConcurrentHashMap<String, com.olbyine.music.data.AudioFileTagValues>()
+            val failed = java.util.concurrent.CopyOnWriteArrayList<String>()
+            coroutineScope {
+                batchTagItems.forEach { item ->
+                    launch(Dispatchers.IO) {
+                        val old = item.snapshot
+                        val title = old.title.trim().takeIf { it.isNotBlank() && !com.olbyine.music.data.FileTagGuard.isGarbageName(it) && !com.olbyine.music.data.FileTagGuard.isFileNameLike(it, item.fileName) }
+                        if (title == null) { failed += "${item.fileName}（文件内无有效歌名，不拿乱码名匹配）"; return@launch }
+                        val list = runCatching { withTimeoutOrNull(6_000L) { metadataRepository.search(title, old.artist, old.album) } }.getOrNull().orEmpty()
+                        val cand = list.firstOrNull { cand ->
+                            val a = com.olbyine.music.data.OnlineMetadataRepository.normalize(cand.title)
+                            val b = com.olbyine.music.data.OnlineMetadataRepository.normalize(title)
+                            a.isNotBlank() && (a == b || a.contains(b) || b.contains(a))
+                        }
+                        if (cand == null) { failed += "${item.fileName}（未匹配到同一首）"; return@launch }
+                        val cover = runCatching { withTimeoutOrNull(4_000L) { metadataRepository.downloadCover(cand) } }.getOrNull()
+                        matches[item.id] = com.olbyine.music.data.AudioFileTagValues(
+                            title = cand.title, artist = cand.artist, album = cand.album,
+                            year = Regex("\\d{4}").find(cand.releaseDate.orEmpty())?.value?.toIntOrNull() ?: 0,
+                            genre = cand.genre.orEmpty(), cover = cover,
+                        )
+                    }
+                }
+            }
+            batchTagMatches = matches.toMap()
+            val preview = com.olbyine.music.data.BatchTagEngine.preview(batchTagItems, batchTagCommon(), batchTagMatches)
+            _batchTag.update { it.copy(scraping = false, preview = preview, failedScrape = failed.toList(),
+                message = "刮削完成：命中 ${matches.size}/${batchTagItems.size} 首；失败 ${failed.size} 首${if (failed.isEmpty()) "" else "（清单在下方，可再点批量刮削重试）"}") }
+        }
+    }
+
+    fun applyBatchTags(renameByTags: Boolean = false) {
+        val st = _batchTag.value
+        if (st.loading || st.scraping) return
+        val preview = st.preview ?: return
+        val items = batchTagItems.toList()
+        val matches = batchTagMatches.toMap()
+        val common = batchTagCommon(st)
+        val curSettings = settingsRepository.settings.value
+        val cfg = com.olbyine.music.data.DownloadFileNameConfig(curSettings.downloadFileNameModules, curSettings.downloadFileNameSeparator)
+        _batchTag.update { it.copy(loading = true, message = "正在批量写入，写前逐首保存原标签快照…") }
+        viewModelScope.launch {
+            val snaps = ArrayList<com.olbyine.music.data.BatchUndoSnapshot>()
+            val report = withContext(Dispatchers.IO) {
+                com.olbyine.music.data.BatchTagEngine.apply(
+                    items, preview, common, matches,
+                    renameByTags = renameByTags, fileNameConfig = cfg, extension = "", onSnapshot = { snaps += it },
+                )
+            }
+            if (snaps.isNotEmpty()) batchTagUndo = snaps
+            _batchTag.update { it.copy(loading = false, report = report, canUndo = batchTagUndo.isNotEmpty(),
+                message = "批量写入完成：成功 ${report.okCount} 首，失败 ${report.failed} 首，跳过 ${report.skipped.size} 首") }
+        }
+    }
+
+    fun undoLastBatchTags() {
+        if (_batchTag.value.loading) return
+        if (batchTagUndo.isEmpty()) { _batchTag.update { it.copy(message = "没有可撤销的批量写入") }; return }
+        val snaps = batchTagUndo.toList()
+        _batchTag.update { it.copy(loading = true, message = "正在恢复最近一次批量写入的原标签/封面/歌词…") }
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) { com.olbyine.music.data.BatchTagEngine.undo(snaps) }
+            _batchTag.update { it.copy(loading = false, undoReport = report, canUndo = false, message = "撤销完成：恢复 ${report.okCount} 首，失败 ${report.failed} 首") }
+            if (report.failed == 0) batchTagUndo = emptyList()
+        }
+    }
+
+    fun closeBatchTags() { _batchTag.update { it.copy(visible = false) } }
+
     fun openFileTagWrite(track: Track?) {
         openFileTagWriteInternal(track)
     }
@@ -2860,36 +3867,165 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 private fun buildFileTagFieldRows(
         old: AudioFileTagSnapshot,
         values: AudioFileTagValues,
+        fileName: String = "",
     ): List<FileTagFieldRow> {
         val fields = ArrayList<FileTagFieldRow>()
         fun add(label: String, oldValue: String, newValue: String) {
-            if (newValue.isNotBlank()) fields += FileTagFieldRow(label, oldValue.ifBlank { "（空）" }, newValue)
+            val n = newValue.trim()
+            if (n.isBlank() || n == oldValue.trim()) return
+            // T19 防破坏：任何可疑新值都不进入“待写入字段”列表
+            if (com.olbyine.music.data.FileTagGuard.suspiciousReplacement(label, oldValue, n, fileName) != null) return
+            fields += FileTagFieldRow(label, oldValue.ifBlank { "（空）" }, n)
         }
         add("歌名", old.title, values.title)
         add("歌手", old.artist, values.artist)
         add("专辑", old.album, values.album)
         add("专辑艺人", old.albumArtist, values.albumArtist)
-        if (values.trackNumber > 0) {
-            add("曲目号", old.trackNumber.takeIf { it > 0 }?.toString().orEmpty(), values.trackNumber.toString())
-        }
-        if (values.year > 0) {
-            add("年份", old.year.takeIf { it > 0 }?.toString().orEmpty(), values.year.toString())
-        }
+        add("作曲", old.composer, values.composer)
+        add("作词", old.lyricist, values.lyricist)
+        add("流派", old.genre, values.genre)
+        if (values.trackNumber > 0) add("曲号", old.trackNumber.takeIf { it > 0 }?.toString().orEmpty(), values.trackNumber.toString())
+        if (values.trackTotal > 0) add("总曲号", old.trackTotal.takeIf { it > 0 }?.toString().orEmpty(), values.trackTotal.toString())
+        if (values.discNumber > 0) add("碟号", old.discNumber.takeIf { it > 0 }?.toString().orEmpty(), values.discNumber.toString())
+        if (values.year > 0) add("年份", old.year.takeIf { it > 0 }?.toString().orEmpty(), values.year.toString())
         values.cover?.takeIf { it.isNotEmpty() }?.let { cover ->
-            fields += FileTagFieldRow(
+            val same = old.coverBytes == cover.size && old.coverDigest.isNotBlank() && old.coverData?.contentEquals(cover) == true
+            if (!same) fields += FileTagFieldRow(
                 "封面",
                 if (old.coverBytes > 0) "已有（${old.coverBytes / 1024} KB）" else "无",
                 "嵌入新封面（${cover.size / 1024} KB）",
             )
         }
         values.lyrics.takeIf { it.isNotBlank() }?.let { lyrics ->
-            fields += FileTagFieldRow(
+            if (lyrics.trim() != old.lyrics.trim()) fields += FileTagFieldRow(
                 "歌词",
                 if (old.lyrics.isNotBlank()) "已有（${old.lyrics.length} 字，${if (old.timedLyrics) "带时间轴" else "无时间轴"}）" else "无",
                 "写入（${lyrics.length} 字，${if (Regex("\\[\\d{1,2}:\\d{2}").containsMatchIn(lyrics)) "带时间轴 LRC" else "纯文本"}）",
             )
         }
         return fields
+    }
+
+    fun editFileTagValues(next: AudioFileTagValues) {
+        val st = _fileTagWrite.value
+        val old = st.oldSnapshot ?: return
+        val fileName = st.filePath.substringAfterLast('/')
+        val warnings = ArrayList<String>()
+        fun guard(label: String, oldV: String, newV: String): String {
+            val why = com.olbyine.music.data.FileTagGuard.suspiciousReplacement(label, oldV, newV, fileName)
+            if (why != null) { warnings += "$label 新值「$newV」可疑：$why；未采用"; return oldV }
+            return newV
+        }
+        val clean = next.copy(
+            title = guard("歌名", old.title, next.title),
+            artist = guard("歌手", old.artist, next.artist),
+            album = guard("专辑", old.album, next.album),
+            albumArtist = guard("专辑艺人", old.albumArtist, next.albumArtist),
+            composer = guard("作曲", old.composer, next.composer),
+            lyricist = guard("作词", old.lyricist, next.lyricist),
+            genre = guard("流派", old.genre, next.genre),
+        )
+        val fields = buildFileTagFieldRows(old, clean, fileName)
+        val suggested = buildSuggestedTagFileName(clean, st.format)
+        val warning = (st.guardWarning.lines().filter { it.isNotBlank() } + warnings).distinct().joinToString("\n")
+        _fileTagWrite.update {
+            it.copy(values = clean, fields = fields, guardWarning = warning, suggestedFileName = suggested,
+                error = if (fields.isEmpty()) "没有需要写入的改动" else it.error)
+        }
+    }
+
+    private fun buildSuggestedTagFileName(values: AudioFileTagValues, format: String): String {
+        val curSettings = settingsRepository.settings.value
+        val cfg = com.olbyine.music.data.DownloadFileNameConfig(curSettings.downloadFileNameModules, curSettings.downloadFileNameSeparator).normalized()
+        val st = _fileTagWrite.value
+        val ext = st.filePath.substringAfterLast('.', format).ifBlank { format }
+        return runCatching {
+            com.olbyine.music.data.DownloadFileNameFormat.buildFileName(
+                com.olbyine.music.data.DownloadFileNameFormat.Fields(title = values.title, artist = values.artist, album = values.album,
+                    albumArtist = values.albumArtist, year = values.year, trackNumber = values.trackNumber),
+                cfg.modules, cfg.separator, ext,
+            )
+        }.getOrDefault("")
+    }
+
+    fun scrapeFileTags() {
+        val st = _fileTagWrite.value
+        val old = st.oldSnapshot ?: return
+        val values = st.values ?: return
+        val fileName = st.filePath.substringAfterLast('/')
+        val queryTitle = values.title.trim().takeIf { it.isNotBlank() && com.olbyine.music.data.FileTagGuard.suspiciousReplacement("歌名", old.title, it, fileName) == null }
+            ?: old.title.trim().takeIf { it.isNotBlank() && !com.olbyine.music.data.FileTagGuard.isGarbageName(it) }
+        if (queryTitle == null) {
+            _fileTagWrite.update { it.copy(scrapeMessage = "文件内没有可用歌名（乱码文件名不作歌名），请先手动填写或按文件名解析") }
+            return
+        }
+        _fileTagWrite.update { it.copy(scraping = true, scrapeMessage = "正在按「$queryTitle」搜索候选…", scrapeCandidates = emptyList()) }
+        viewModelScope.launch {
+            val result = runCatching { withTimeoutOrNull(12_000) { metadataRepository.search(queryTitle, values.artist, values.album) } }.getOrNull().orEmpty()
+            _fileTagWrite.update {
+                it.copy(scraping = false, scrapeCandidates = result,
+                    scrapeMessage = if (result.isEmpty()) "没有匹配到候选，可继续手动编辑" else "找到 ${result.size} 个候选，请勾选字段后应用")
+            }
+        }
+    }
+
+    fun applyFileTagCandidate(candidate: MetadataCandidate, cover: Boolean, text: Boolean, details: Boolean) {
+        val st = _fileTagWrite.value
+        val old = st.oldSnapshot ?: return
+        val v = st.values ?: return
+        var next = v
+        if (text) next = next.copy(title = candidate.title.ifBlank { next.title }, artist = candidate.artist.ifBlank { next.artist }, album = candidate.album.ifBlank { next.album })
+        if (details) {
+            val year = Regex("\\d{4}").find(candidate.releaseDate.orEmpty())?.value?.toIntOrNull()
+            if (year != null && year > 0) next = next.copy(year = year)
+            if (!candidate.genre.isNullOrBlank()) next = next.copy(genre = candidate.genre)
+        }
+        _fileTagWrite.update { it.copy(values = next) }
+        editFileTagValues(next)
+        if (cover) {
+            viewModelScope.launch {
+                val bytes = runCatching { withTimeoutOrNull(10_000) { metadataRepository.downloadCover(candidate) } }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    _fileTagWrite.update { it.copy(values = (it.values ?: next).copy(cover = bytes)) }
+                    editFileTagValues((_fileTagWrite.value.values ?: next).copy(cover = bytes))
+                } else {
+                    _fileTagWrite.update { it.copy(scrapeMessage = "封面下载失败，文字字段仍可写入") }
+                }
+            }
+        }
+    }
+
+    fun renameFileTagBySuggested() {
+        val st = _fileTagWrite.value
+        val suggested = st.suggestedFileName.trim()
+        if (suggested.isBlank()) { _fileTagWrite.update { it.copy(guardWarning = "没有可用标签，无法生成建议文件名") }; return }
+        val srcFile = fileTagSourceFile
+        val uri = fileTagTrackUri
+        viewModelScope.launch {
+            val ok = runCatching {
+                withContext(Dispatchers.IO) {
+                    when {
+                        srcFile != null && srcFile.isFile -> {
+                            val dest = File(srcFile.parentFile, suggested)
+                            if (srcFile.name == suggested) return@withContext true
+                            if (dest.exists()) return@withContext false
+                            srcFile.renameTo(dest).also { if (it) { fileTagSourceFile = dest; fileTagTarget = fileTagTarget?.copy(file = dest, displayPath = dest.absolutePath, displayName = suggested) } }
+                        }
+                        uri != null -> {
+                            val renamed = DocumentsContract.renameDocument(app.contentResolver, Uri.parse(uri), suggested)
+                            if (renamed != null) { fileTagTrackUri = renamed.toString(); true } else false
+                        }
+                        else -> false
+                    }
+                }
+            }.getOrDefault(false)
+            _fileTagWrite.update {
+                it.copy(
+                    filePath = if (ok) it.filePath.substringBeforeLast('/') + "/" + suggested else it.filePath,
+                    guardWarning = if (ok) "已按建议文件名重命名为：$suggested" else "重命名失败（可能已存在同名文件或无存储权限），原文件未改动",
+                )
+            }
+        }
     }
 
     private fun resetFileTagStageTrace() {
@@ -3073,6 +4209,48 @@ private fun buildFileTagFieldRows(
                     )
                     return@launch
                 }
+                val fileName = sourceFile.name.ifBlank { local.displayName }
+                val warnings = ArrayList<String>()
+                val explicitTitle = titleOverride?.trim()?.takeIf { it.isNotBlank() }
+                val trackTitleLooksBad = track.title.isNotBlank() &&
+                    com.olbyine.music.data.FileTagGuard.suspiciousReplacement("歌名", old.title, track.title, fileName) != null
+                if (trackTitleLooksBad) {
+                    warnings += "曲库当前标题「${track.title}」像乱码/文件名，不采用；已改用文件内已有标签" +
+                        if (old.title.isNotBlank()) "「${old.title}」" else "（文件内无有效歌名）"
+                }
+                val oldTitle = old.title.trim().takeIf { it.isNotBlank() && !com.olbyine.music.data.FileTagGuard.isGarbageName(it) && !com.olbyine.music.data.FileTagGuard.isFileNameLike(it, fileName) }
+                val oldArtist = old.artist.trim().takeIf { it.isNotBlank() && !com.olbyine.music.data.FileTagGuard.isGarbageName(it) }
+                val oldAlbum = old.album.trim().takeIf { it.isNotBlank() && !com.olbyine.music.data.FileTagGuard.isGarbageName(it) }
+                val seedTitle = explicitTitle ?: oldTitle
+                    ?: track.title.trim().takeIf { it.isNotBlank() && !trackTitleLooksBad && it != "未知歌曲" }
+                val seedArtist = artistOverride?.trim()?.takeIf { it.isNotBlank() } ?: oldArtist ?: track.artist.trim().takeIf { it.isNotBlank() && it != "未知艺术家" }.orEmpty()
+                var matched: MetadataCandidate? = null
+                if (titleOverride == null && seedTitle != null) {
+                    matched = runCatching {
+                        withTimeoutOrNull(6_000) { metadataRepository.search(seedTitle, seedArtist, "") }
+                    }.getOrNull()?.firstOrNull { cand ->
+                        val ct = OnlineMetadataRepository.normalize(cand.title)
+                        val wanted = OnlineMetadataRepository.normalize(seedTitle)
+                        ct.isNotBlank() && wanted.isNotBlank() && (ct == wanted || ct.contains(wanted) || wanted.contains(ct))
+                    }
+                }
+                val pickTitle = explicitTitle ?: oldTitle ?: matched?.title?.trim()?.takeIf { it.isNotBlank() } ?: seedTitle.orEmpty()
+                val pickArtist = artistOverride?.trim()?.takeIf { it.isNotBlank() } ?: oldArtist ?: matched?.artist?.trim()?.takeIf { it.isNotBlank() && oldArtist == null && track.artist.isBlank() } ?: seedArtist
+                val pickAlbum = albumOverride?.trim()?.takeIf { it.isNotBlank() } ?: oldAlbum ?: matched?.album?.trim().orEmpty()
+                fun safeText(label: String, oldValue: String, proposed: String): String {
+                    val p = proposed.trim()
+                    if (p.isBlank()) return oldValue.trim()
+                    val why = com.olbyine.music.data.FileTagGuard.suspiciousReplacement(label, oldValue, p, fileName)
+                    if (why != null) {
+                        warnings += "$label 新值「$p」可疑：$why；已按防破坏护栏保留旧值"
+                        return oldValue.trim()
+                    }
+                    return p
+                }
+                val safeTitle = safeText("歌名", old.title, pickTitle)
+                val safeArtist = safeText("歌手", old.artist, pickArtist)
+                val safeAlbum = safeText("专辑", old.album, pickAlbum)
+                val safeAlbumArtist = safeText("专辑艺人", old.albumArtist, albumArtistOverride?.trim() ?: old.albumArtist.ifBlank { safeArtist })
                 val newCover = runCatching {
                     coverLoader?.invoke() ?: track.coverPath?.let { path -> File(path).takeIf { it.isFile }?.readBytes() }
                 }.getOrNull()?.takeIf { it.isNotEmpty() }
@@ -3080,20 +4258,43 @@ private fun buildFileTagFieldRows(
                     lyricsOverrideProvider?.invoke() ?: trackLyricsForWrite(track)
                 }.getOrDefault("").trim()
                 val values = AudioFileTagValues(
-                    title = (titleOverride ?: track.title).takeUnless { it == "未知歌曲" }.orEmpty().trim(),
-                    artist = (artistOverride ?: track.artist).takeUnless { it == "未知艺术家" }.orEmpty().trim(),
-                    album = (albumOverride ?: track.album).takeUnless { it == "未知专辑" }.orEmpty().trim(),
-                    albumArtist = (albumArtistOverride ?: track.albumArtist ?: track.artist).takeUnless { it == "未知艺术家" }.orEmpty().trim(),
-                    trackNumber = trackNumberOverride ?: track.trackNumber,
-                    year = yearOverride ?: track.year,
+                    title = safeTitle,
+                    artist = safeArtist,
+                    album = safeAlbum,
+                    albumArtist = safeAlbumArtist,
+                    trackNumber = trackNumberOverride?.takeIf { it > 0 } ?: old.trackNumber.takeIf { it > 0 } ?: track.trackNumber,
+                    year = yearOverride?.takeIf { it > 0 } ?: old.year.takeIf { it > 0 } ?: track.year,
                     cover = newCover,
                     lyrics = newLyrics,
+                    composer = old.composer,
+                    lyricist = old.lyricist,
+                    genre = old.genre,
+                    trackTotal = old.trackTotal,
+                    discNumber = old.discNumber,
                 )
-                val fields = buildFileTagFieldRows(old, values)
+                val fields = buildFileTagFieldRows(old, values, fileName)
+                val suggestedExt = local.displayName.substringAfterLast('.', format).ifBlank { format }
+                val curSettings = settingsRepository.settings.value
+                val nameCfg = com.olbyine.music.data.DownloadFileNameConfig(curSettings.downloadFileNameModules, curSettings.downloadFileNameSeparator).normalized()
+                val suggestedName = runCatching {
+                    com.olbyine.music.data.DownloadFileNameFormat.buildFileName(
+                        com.olbyine.music.data.DownloadFileNameFormat.Fields(
+                            title = safeTitle,
+                            artist = safeArtist,
+                            album = safeAlbum,
+                            albumArtist = safeAlbumArtist,
+                            year = values.year,
+                            trackNumber = values.trackNumber,
+                        ),
+                        nameCfg.modules, nameCfg.separator, suggestedExt,
+                    )
+                }.getOrDefault("")
+                val guardWarning = warnings.distinct().joinToString("\n")
                 fileTagTarget = local
                 logFileTagStage(
                     FileTagWriteMessages.STAGE_READ_SOURCE,
-                    "已读取原文件标签：格式=$format，路径=${local.displayPath}，可直写=${local.directWritable}，字段数=${fields.size}",
+                    "已读取原文件标签：格式=$format，路径=${local.displayPath}，可直写=${local.directWritable}，字段数=${fields.size}" +
+                        if (guardWarning.isNotBlank()) "，护栏拦截=${warnings.size}项，默认不覆盖" else "",
                 )
                 _fileTagWrite.value = _fileTagWrite.value.copy(
                     loading = false,
@@ -3105,9 +4306,14 @@ private fun buildFileTagFieldRows(
                     fields = fields,
                     hasNewCover = newCover != null,
                     hasNewLyrics = newLyrics.isNotBlank(),
+                    overwriteTags = guardWarning.isBlank(),
+                    overwriteCover = guardWarning.isBlank(),
+                    overwriteLyrics = guardWarning.isBlank(),
+                    guardWarning = guardWarning,
+                    suggestedFileName = suggestedName,
                     error = when {
                         local.reason != null -> local.reason
-                        fields.isEmpty() -> "没有可写入的新信息，请先匹配标签或歌词"
+                        fields.isEmpty() -> if (guardWarning.isBlank()) "没有可写入的新信息，请先匹配标签或歌词" else "没有通过护栏的可写入字段（已拦截可疑新值，原文件未改动）"
                         else -> null
                     },
                     stageLog = recentFileTagStageTrace(20),

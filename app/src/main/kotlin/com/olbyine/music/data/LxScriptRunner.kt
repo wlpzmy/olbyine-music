@@ -28,6 +28,11 @@ import java.util.concurrent.TimeUnit
  * 在隐藏的 WebView 里运行洛雪音乐的自定义源脚本（window.lx 契约）。
  * 只用于「取播放地址」，音源列表与歌曲元数据仍由内置的洛雪源提供。
  */
+data class MusicUrlResult(
+    val url: String,
+    val headers: List<LinkHeader> = emptyList(),
+)
+
 class LxScriptRunner(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder()
@@ -42,7 +47,7 @@ class LxScriptRunner(private val context: Context) {
     private var pageReady: CompletableDeferred<Unit>? = null
     private var currentScriptId: String? = null
     private var sources: List<LxSourceInfo> = emptyList()
-    private val calls = ConcurrentHashMap<String, CompletableDeferred<String>>()
+    private val calls = ConcurrentHashMap<String, CompletableDeferred<MusicUrlResult>>()
     private val httpCalls = ConcurrentHashMap<String, okhttp3.Call>()
     private var sequence = 0
 
@@ -88,10 +93,14 @@ class LxScriptRunner(private val context: Context) {
         list
     }
 
-    suspend fun musicUrl(script: LxScript, source: String, type: String, music: JSONObject): String {
+    suspend fun musicUrl(script: LxScript, source: String, type: String, music: JSONObject): String =
+        musicUrlResult(script, source, type, music).url
+
+    /** 取播放地址以及脚本明确给出的必需请求头（不写日志）。 */
+    suspend fun musicUrlResult(script: LxScript, source: String, type: String, music: JSONObject): MusicUrlResult {
         prepare(script)
         val callId = "c${++sequence}"
-        val deferred = CompletableDeferred<String>()
+        val deferred = CompletableDeferred<MusicUrlResult>()
         calls[callId] = deferred
         val payload = JSONObject.quote(music.toString())
         withContext(Dispatchers.Main) {
@@ -101,9 +110,14 @@ class LxScriptRunner(private val context: Context) {
                 null,
             )
         }
-        val url = withTimeoutOrNull(25_000L) { deferred.await() }
-        calls.remove(callId)
-        return url?.takeIf { it.startsWith("http") } ?: error("自定义源没有返回有效的播放地址")
+        try {
+            val result = withTimeoutOrNull(25_000L) { deferred.await() }
+            val url = result?.url?.trim().orEmpty()
+            if (!url.startsWith("http")) error("自定义源没有返回有效的播放地址")
+            return MusicUrlResult(url, BestLinkFormat.normalizeHeaders(result?.headers.orEmpty()))
+        } finally {
+            calls.remove(callId)
+        }
     }
 
     fun release() {
@@ -210,7 +224,20 @@ class LxScriptRunner(private val context: Context) {
 
         @JavascriptInterface
         fun resolve(callId: String, url: String) {
-            calls[callId]?.complete(url)
+            calls.remove(callId)?.complete(MusicUrlResult(url))
+        }
+
+        @JavascriptInterface
+        fun resolveHeaders(callId: String, url: String, headersJson: String) {
+            val headers = ArrayList<LinkHeader>()
+            runCatching {
+                val json = JSONObject(headersJson)
+                json.keys().forEach { key ->
+                    val value = json.opt(key)
+                    if (value is String && value.isNotBlank()) headers += LinkHeader(key, value)
+                }
+            }
+            calls.remove(callId)?.complete(MusicUrlResult(url, BestLinkFormat.normalizeHeaders(headers)))
         }
 
         @JavascriptInterface

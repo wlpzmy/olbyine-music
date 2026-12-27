@@ -19,6 +19,7 @@ data class DownloadRecord(
     val at: Long,
     val tagged: Boolean = false,
     val coverEmbedded: Boolean = false,
+    val lyricsEmbedded: Boolean = false,
 )
 
 class DownloadRecords(context: Context) {
@@ -47,6 +48,7 @@ class DownloadRecords(context: Context) {
                     at = row.optLong("at"),
                     tagged = row.optBoolean("tagged"),
                     coverEmbedded = row.optBoolean("coverEmbedded"),
+                    lyricsEmbedded = row.optBoolean("lyricsEmbedded"),
                 )
             }.sortedByDescending { it.at }
         }.getOrDefault(emptyList())
@@ -70,7 +72,8 @@ class DownloadRecords(context: Context) {
                     .put("coverUri", record.coverUri.orEmpty())
                     .put("at", record.at)
                     .put("tagged", record.tagged)
-                    .put("coverEmbedded", record.coverEmbedded),
+                    .put("coverEmbedded", record.coverEmbedded)
+                    .put("lyricsEmbedded", record.lyricsEmbedded),
             )
         }
         preferences.edit().putString(KEY, rows.toString()).apply()
