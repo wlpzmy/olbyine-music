@@ -41,6 +41,11 @@
 
 - Kyant0/AndroidLiquidGlass (https://github.com/Kyant0/AndroidLiquidGlass), Apache-2.0 — lens, refraction and highlight shaders ported.
 
+## Iris overscroll（ColorOS-17-Jetpack-Compose）
+
+- Upstream: https://github.com/Markus-Q/ColorOS-17-Jetpack-Compose（commit `6eecaf8bdd7280ece47381d2567bba535feff734`），Apache-2.0；全文见 `licenses/Iris-Apache-2.0.txt`，归属与修改说明见 `licenses/Iris-NOTICE.md`
+- `ui/motion/Overscroll.kt` 移植自 `iris-effects/src/main/kotlin/dev/irisui/effects/Overscroll.kt`：列表越界回弹物理模型（k=260 / c=35.5 闭式弹簧、每帧仅图层平移）。修改：包名调整、移除 ColorOS 触感耦合、增加调试采样钩子。
+
 ## Lyricify
 
 - WXRIW/Lyricify-Lyrics-Helper (Apache-2.0) — lyric matching and Apple Music lyric flow.

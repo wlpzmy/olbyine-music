@@ -59,6 +59,25 @@ class PlayerTransitionTest {
     }
 
     @Test
+    fun sheetDragOverdragIsSoftLimitedAboveFullOpen() {
+        val travel = 2000f
+        val limit = 216f
+        val p = playerSheetDragProgress(1f, -500f, 0f, travel, limit)
+        assertTrue(p > 1f)
+        assertTrue((p - 1f) * travel <= limit + 1e-3f)
+        // 未超过 1 的向下拖拽与 4 参旧行为一致
+        assertEquals(1f - 600f / travel, playerSheetDragProgress(1f, 600f, 0f, travel, limit), 1e-5f)
+    }
+
+    @Test
+    fun sheetDragDefaultsToHardClampWhenLimitOmitted() {
+        for (d in listOf(-400f, -50f, 0f, 100f, 1553f, 3000f)) {
+            val expected = (1f - (d - 18f) / 1553f).coerceIn(0f, 1f)
+            assertEquals(expected, playerSheetDragProgress(1f, d, 18f, 1553f), 1e-6f)
+        }
+    }
+
+    @Test
     fun miniContentIsOpaqueWhileHoldingAtCollapsedEndpoint() {
         assertEquals(1f, playerMiniAlpha(0f), 0f)
         assertEquals(0f, playerMiniAlpha(1f), 0f)

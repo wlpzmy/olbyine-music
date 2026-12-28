@@ -73,7 +73,18 @@ internal class BackdropSource {
     internal var layer: GraphicsLayer? = null
     internal var coordinates: LayoutCoordinates? = null
     internal var placement by mutableIntStateOf(0)
+    internal var records: Int = 0
+        private set
+
+    /** P0-3 录制闸门：enabled 为假时本次不录（records 不增长），直接透传画内容。 */
+    internal fun gate(enabled: Boolean): Boolean {
+        if (!enabled) return false
+        records++
+        return true
+    }
 }
+
+internal val DefaultBackdropEnabled: () -> Boolean = { true }
 
 @Composable
 internal fun rememberBackdropSource(): BackdropSource {
@@ -90,12 +101,16 @@ internal fun Modifier.hiddenBackdropSource(source: BackdropSource): Modifier = t
         source.layer?.record { this@drawWithContent.drawContent() }
     }
 
-internal fun Modifier.backdropSource(source: BackdropSource): Modifier = this
+internal fun Modifier.backdropSource(source: BackdropSource, enabled: () -> Boolean = DefaultBackdropEnabled): Modifier = this
     .onGloballyPositioned {
         source.coordinates = it
         source.placement++
     }
     .drawWithContent {
+        if (!source.gate(enabled())) {
+            drawContent()
+            return@drawWithContent
+        }
         val layer = source.layer
         if (layer == null) {
             drawContent()

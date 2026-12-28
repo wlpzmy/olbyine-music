@@ -1832,6 +1832,7 @@ private val Credits = listOf(
     Credit("Apple Music-like Lyrics", "Steve-xmh/applemusic-like-lyrics", "Steve-xmh", "AGPL-3.0", "歌词动效的原始实现（经 LyricKt 移植）与流动背景算法", R.drawable.avatar_steve_xmh),
     Credit("AMLL DroidMate", "Zeehan2005/AMLL-DroidMate", "Zeehan2005", "AGPL-3.0", "歌词引擎的 Android 接入与歌词搜索", R.drawable.avatar_zeehan2005),
     Credit("AndroidLiquidGlass", "Kyant0/AndroidLiquidGlass", "Kyant0", "Apache-2.0", "液态玻璃透镜、折射与高光着色器", R.drawable.avatar_kyant0),
+    Credit("Iris Overscroll (ColorOS-17-Jetpack-Compose)", "Markus-Q/ColorOS-17-Jetpack-Compose", "Markus-Q", "Apache-2.0", "列表越界回弹模型（Overscroll.kt 单文件移植，移除 ColorOS 触感耦合）"),
     Credit("Lyricify Lyrics Helper", "WXRIW/Lyricify-Lyrics-Helper", "WXRIW", "Apache-2.0", "歌词匹配算法与 Apple Music 歌词流程", R.drawable.avatar_wxriw),
     Credit("Lyricify Backgrounds", "WXRIW/Lyricify-Backgrounds", "WXRIW", "Apache-2.0", "Apple Music 风格的动态背景", R.drawable.avatar_wxriw),
     Credit("UniLyric", "apoint123/Unilyric", "apoint123", "MIT", "多平台歌词源（QQ 音乐、网易云、酷狗、AMLL 歌词库）", R.drawable.avatar_apoint123),

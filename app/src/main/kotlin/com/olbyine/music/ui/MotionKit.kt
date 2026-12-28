@@ -74,7 +74,8 @@ internal object OlbyineMotion {
 
     val glide: FiniteAnimationSpec<Float> = appleSpring(response = .32f, damping = .9f)
 
-    val resize: FiniteAnimationSpec<IntSize> = appleSpring(response = .3f, visibilityThreshold = IntSize.VisibilityThreshold)
+    val resize: FiniteAnimationSpec<IntSize> =
+        spring(dampingRatio = .9f, stiffness = 400f, visibilityThreshold = IntSize.VisibilityThreshold)
 }
 
 @Composable

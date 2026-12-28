@@ -171,6 +171,9 @@ import com.olbyine.music.data.Playlist
 import com.olbyine.music.data.Track
 import kotlinx.coroutines.launch
 
+/** R0：专辑封面 sharedElement 退出总时长（ms）必须 ≥ 进入 300ms 且覆盖 k=380 临界弹簧 0.5px 收敛（≈0.43s）。 */
+internal const val ALBUM_EXIT_MS = 460
+
 internal enum class LibrarySection(val label: String) {
     ALL("全部歌曲"),
     FAVORITES("收藏"),
@@ -643,7 +646,7 @@ internal fun LibraryScreen(
                                 .togetherWith(fadeOut(tween(160)))
                         sameSection && initialState.drilledIn && !targetState.drilledIn ->
                             fadeIn(tween(200, delayMillis = 30, easing = OlbyineTokens.Motion.easeOut))
-                                .togetherWith(fadeOut(tween(140)) + slideOutVertically(tween(220, easing = OlbyineTokens.Motion.easeOut)) { it / 14 })
+                                .togetherWith(fadeOut(tween(160)) + slideOutVertically(tween(ALBUM_EXIT_MS, easing = OlbyineTokens.Motion.easeOut)) { it / 14 })
                         else -> fadeIn(tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut))
                             .togetherWith(fadeOut(tween(OlbyineTokens.Motion.quickMs)))
                     }

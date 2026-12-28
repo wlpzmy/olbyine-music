@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -73,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,6 +99,10 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
+// R0：专辑/歌单封面 sharedElement 临界阻尼（零过冲）+ 0.5px 阈值；退出时长常量 ALBUM_EXIT_MS 见 LibraryUi.kt（同包）。
+internal const val ALBUM_COVER_DAMPING = 1f
+internal const val ALBUM_COVER_STIFFNESS = 380f
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 internal class SharedAlbumScope(val transition: SharedTransitionScope, val visibility: AnimatedVisibilityScope)
 
@@ -110,7 +116,9 @@ internal fun Modifier.sharedAlbumCover(key: String, shape: androidx.compose.ui.g
         this@sharedAlbumCover.sharedElement(
             rememberSharedContentState("album-cover:$key"),
             scope.visibility,
-            boundsTransform = { _, _ -> spring(dampingRatio = 1f, stiffness = 380f) },
+            boundsTransform = { _, _ ->
+                spring(dampingRatio = ALBUM_COVER_DAMPING, stiffness = ALBUM_COVER_STIFFNESS, visibilityThreshold = Rect.VisibilityThreshold)
+            },
             clipInOverlayDuringTransition = OverlayClip(shape),
         )
     }

@@ -3,6 +3,7 @@ package com.olbyine.music.ui
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,7 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
@@ -34,6 +35,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
+import com.olbyine.music.ui.motion.MotionTelemetry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -65,6 +67,20 @@ internal fun Modifier.trackTouches(origin: TouchOrigin): Modifier = pointerInput
 }
 
 private var nextPageId = 0L
+
+// R0-2：PageStack 大面转场统一临界阻尼（零过冲）与 0.0002 收敛阈值。
+internal const val PAGE_PUSH_RESPONSE = .28f      // k = (2π/.28)² = 503.55
+internal const val PAGE_POP_RESPONSE = .35f       // k = 322.27
+internal const val PAGE_GESTURE_RESPONSE = .31f   // k = 410.81
+internal const val PAGE_SPRING_DAMPING = 1f       // 临界阻尼：大面零过冲
+internal const val PAGE_SPRING_VISIBILITY = 0.0002f
+
+internal fun pagePushSpec(): SpringSpec<Float> =
+    appleSpring(PAGE_PUSH_RESPONSE, PAGE_SPRING_DAMPING, PAGE_SPRING_VISIBILITY)
+internal fun pagePopSpec(): SpringSpec<Float> =
+    appleSpring(PAGE_POP_RESPONSE, PAGE_SPRING_DAMPING, PAGE_SPRING_VISIBILITY)
+internal fun pageGestureCancelSpec(): SpringSpec<Float> =
+    appleSpring(PAGE_GESTURE_RESPONSE, PAGE_SPRING_DAMPING, PAGE_SPRING_VISIBILITY)
 
 internal class PageEntry<T>(
     val route: T,
@@ -150,16 +166,24 @@ internal fun <T : Any> PageStack(
                         val t = LayerTransform()
                         if (!reduceMotion) sinkBack(t, coverAbove(-1), pivotAbove(-1, density), w, h)
                         place(t)
+                    },
+            ) { base() }
+            // 遮罩独立成同父兄弟 Box：复刻同一 LayerTransform，只在自身 layer 里画一条矩形，不触发内容层重录
+            Box(
+                Modifier.matchParentSize()
+                    .graphicsLayer {
+                        val t = LayerTransform()
+                        if (!reduceMotion) sinkBack(t, coverAbove(-1), pivotAbove(-1, density), w, h)
+                        place(t)
                     }
-                    .drawWithContent {
-                        drawContent()
+                    .drawBehind {
                         val cover = coverAbove(-1)
                         if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
                     },
-            ) { base() }
+            )
         } else {
             Box(
-                Modifier.fillMaxSize().drawWithContent {
+                Modifier.fillMaxSize().drawBehind {
                     val cover = coverAbove(-1)
                     if (cover > 0f) drawRect(Color.Black.copy(alpha = .2f * cover))
                 },
@@ -169,15 +193,29 @@ internal fun <T : Any> PageStack(
             key(entry.id) {
                 LaunchedEffect(entry.leaving) {
                     if (entry.leaving) {
-                        entry.progress.animateTo(0f, if (reduceMotion) tween(150) else appleSpring(.32f, 1f, .02f))
+                        entry.progress.animateTo(0f, if (reduceMotion) tween(150) else pagePopSpec())
                         state.remove(entry)
                     } else {
-                        entry.progress.animateTo(1f, if (reduceMotion) tween(150) else appleSpring(.38f, 1f, .001f))
+                        entry.progress.animateTo(1f, if (reduceMotion) tween(150) else pagePushSpec())
                     }
                 }
                 val buried = index < entries.size - 2 && !entry.leaving
                 Box(
                     Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            MotionTelemetry.page(entry.progress.value, w)
+                            if (buried && coverAbove(index) >= .999f) {
+                                alpha = 0f
+                                return@graphicsLayer
+                            }
+                            val t = pageTransform(entry, w, h, position, reduceMotion)
+                            if (!reduceMotion) sinkBack(t, coverAbove(index), pivotAbove(index, density), w, h)
+                            place(t)
+                        },
+                ) { page(entry.route) }
+                // 遮罩独立成同父兄弟 Box：buried 判定与内容层一致，避免多盖一层造成视觉偏差
+                Box(
+                    Modifier.matchParentSize()
                         .graphicsLayer {
                             if (buried && coverAbove(index) >= .999f) {
                                 alpha = 0f
@@ -187,12 +225,11 @@ internal fun <T : Any> PageStack(
                             if (!reduceMotion) sinkBack(t, coverAbove(index), pivotAbove(index, density), w, h)
                             place(t)
                         }
-                        .drawWithContent {
-                            drawContent()
+                        .drawBehind {
                             val cover = coverAbove(index)
                             if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
                         },
-                ) { page(entry.route) }
+                )
             }
         }
     }
@@ -207,7 +244,7 @@ internal fun <T : Any> PageStack(
         } catch (cancelled: CancellationException) {
             scope.launch {
                 val back = Animatable(entry.gesture)
-                back.animateTo(0f, appleSpring(.30f)) { entry.gesture = value }
+                back.animateTo(0f, pageGestureCancelSpec()) { entry.gesture = value }
             }
         }
     } }

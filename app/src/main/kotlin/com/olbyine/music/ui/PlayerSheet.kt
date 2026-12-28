@@ -2,6 +2,7 @@ package com.olbyine.music.ui
 
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -11,7 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.shape.RoundedCornerShape
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -51,7 +52,29 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import com.olbyine.music.ui.motion.MotionTelemetry
 import kotlin.math.sqrt
+
+// R0：播放页弹簧口径（单一来源，临界阻尼零过冲）。pager 仍用 damping=1f 不动。
+internal const val SHEET_OPEN_DAMPING = 1.0f
+internal const val SHEET_OPEN_STIFFNESS = 196f
+internal const val SHEET_CLOSE_DAMPING = 1.0f
+internal const val SHEET_CLOSE_STIFFNESS = 272f
+/** R0：拖过头回位（过阻尼 1.2/169，无过冲）。 */
+internal const val SHEET_RETURN_DAMPING = 1.2f
+internal const val SHEET_RETURN_STIFFNESS = 169f
+/** R0：临界阻尼收敛阈值（原 0.0005 → 0.0002，尾帧 snap ≤0.0002×行程）。 */
+internal const val SHEET_SPRING_VISIBILITY = 0.0002f
+internal val SHEET_RETURN_SPEC = SheetSpringSpec(SHEET_RETURN_DAMPING, SHEET_RETURN_STIFFNESS)
+/** R1：歌词页 overscroll 关闭（A-8：整个 lyricsPage() 子树 provide null）；true 可恢复回滚。 */
+internal const val LYRICS_OVERSCROLL_ENABLED = false
+
+internal data class SheetSpringSpec(val dampingRatio: Float, val stiffness: Float)
+
+/** 按目标方向选弹簧：to > 0.5 走打开参数，否则走关闭参数。 */
+internal fun sheetSettleSpec(to: Float): SheetSpringSpec =
+    if (to > 0.5f) SheetSpringSpec(SHEET_OPEN_DAMPING, SHEET_OPEN_STIFFNESS)
+    else SheetSpringSpec(SHEET_CLOSE_DAMPING, SHEET_CLOSE_STIFFNESS)
 
 @Stable
 internal class SpringValue(initial: Float, private val scope: CoroutineScope) {
@@ -71,7 +94,7 @@ internal class SpringValue(initial: Float, private val scope: CoroutineScope) {
         target = to
     }
 
-    fun settle(to: Float, velocity: Float = 0f, stiffness: Float = 380f, onEnd: () -> Unit = {}) {
+    fun settle(to: Float, velocity: Float = 0f, stiffness: Float = 380f, onEnd: () -> Unit = {}, dampingRatio: Float = 1f) {
         job?.cancel()
         dragging = false
         target = to
@@ -81,11 +104,18 @@ internal class SpringValue(initial: Float, private val scope: CoroutineScope) {
                 initialValue = start,
                 targetValue = to,
                 initialVelocity = velocity,
-                animationSpec = spring(dampingRatio = 1f, stiffness = stiffness, visibilityThreshold = 0.0005f),
+                animationSpec = spring(dampingRatio = dampingRatio, stiffness = stiffness, visibilityThreshold = SHEET_SPRING_VISIBILITY),
             ) { current, _ -> value = current }
             value = to
             onEnd()
         }
+    }
+
+    /** R0：播放页用——按开/合方向选弹簧参数；拖过头回位可传 spec 覆盖（SHEET_RETURN_SPEC）。 */
+    fun settleSheet(to: Float, velocity: Float = 0f, onEnd: () -> Unit = {}, spec: SheetSpringSpec? = null) {
+        val s = spec ?: sheetSettleSpec(to)
+        MotionTelemetry.settle(to, velocity, s.stiffness, s.dampingRatio)
+        settle(to, velocity, s.stiffness, onEnd, s.dampingRatio)
     }
 
     fun prepare(to: Float) {
@@ -171,6 +201,7 @@ internal fun PlayerSheetHost(
     overlay: @Composable (BackdropSource) -> Unit = {},
     gesturesEnabled: () -> Boolean = { true },
     split: Boolean = false,
+    overlayActive: () -> Boolean = { true },
 ) {
     val exclusions = remember { GestureExclusions() }
     val contentSource = rememberBackdropSource()
@@ -195,7 +226,7 @@ internal fun PlayerSheetHost(
     val miniArtCorner = with(density) { OlbyineTokens.Corner.thumb.toPx() }
     val fullArtCorner = with(density) { OlbyineTokens.Corner.artwork.toPx() }
     shared.transitioning = { sheet.value < 0.999f || sheet.dragging }
-    shared.progress = { sheet.value }
+    shared.progress = { sheet.value.coerceIn(0f, 1f) }
     var hostSize by remember { mutableStateOf(Size.Zero) }
     val edgePull = remember { mutableFloatStateOf(0f) }
     val edgeScope = rememberCoroutineScope()
@@ -215,6 +246,7 @@ internal fun PlayerSheetHost(
             .pointerInput(Unit) {
                 val topRegion = 120.dp.toPx()
                 val flingVelocity = 700.dp.toPx()
+                val overLimitPx = SHEET_OVERDRAG_LIMIT_DP.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val rootPoint = hostCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
@@ -257,12 +289,12 @@ internal fun PlayerSheetHost(
                                 claimedAt = total
                                 startValue = if (axis == DragAxis.SHEET) sheet.value else pager.value
                                 if (axis == DragAxis.SHEET) {
-                                    sheet.drag(playerSheetDragProgress(startValue, total.y, viewConfiguration.touchSlop, currentBounds().top))
+                                    sheet.drag(playerSheetDragProgress(startValue, total.y, viewConfiguration.touchSlop, currentBounds().top, overLimitPx))
                                 }
                                 change.consume()
                             }
                             DragAxis.SHEET -> {
-                                sheet.drag(playerSheetDragProgress(startValue, total.y, viewConfiguration.touchSlop, currentBounds().top))
+                                sheet.drag(playerSheetDragProgress(startValue, total.y, viewConfiguration.touchSlop, currentBounds().top, overLimitPx))
                                 change.consume()
                             }
                             DragAxis.PAGER -> {
@@ -284,9 +316,16 @@ internal fun PlayerSheetHost(
                     val velocity = tracker.calculateVelocity()
                     when (axis) {
                         DragAxis.SHEET -> {
-                            val close = velocity.y > flingVelocity ||
-                                (sheet.value < 0.74f && velocity.y > -flingVelocity / 3f)
-                            currentSheetReleased(!close, -velocity.y / currentBounds().top.coerceAtLeast(1f))
+                            val travel = currentBounds().top.coerceAtLeast(1f)
+                            val v = -velocity.y / travel
+                            if (sheet.value > 1f) {
+                                // 拖过头：不回写导航状态，只用 1.2/169 + 手指初速回位到 1
+                                sheet.settleSheet(1f, v, spec = SHEET_RETURN_SPEC)
+                            } else {
+                                // 只看位置：<50% 判关；甩速不参与判定
+                                val close = sheetReleaseClose(sheet.value)
+                                currentSheetReleased(!close, v)
+                            }
                         }
                         DragAxis.PAGER -> if (towardMissing) {
                             val start = edgePull.floatValue
@@ -310,13 +349,18 @@ internal fun PlayerSheetHost(
                 }
             },
     ) {
+        // P0-9：形状对象复用，graphicsLayer 每帧只改字段不新建
+        val cardShape = remember { CardShape() }
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    MotionTelemetry.sheet(sheet.value, currentBounds().top.coerceAtLeast(1f))
                     val p = sheet.value.coerceIn(0f, 1f)
                     val rect = cardRect(p, currentBounds(), size)
-                    shape = CardShape(rect, miniCorner * sqrt(1f - p))
+                    cardShape.rect = rect
+                    cardShape.radius = miniCorner * sqrt(1f - p)
+                    shape = cardShape
                     clip = true
                 },
         ) {
@@ -334,11 +378,11 @@ internal fun PlayerSheetHost(
             ) { miniSurface() }
             androidx.compose.runtime.CompositionLocalProvider(LocalGestureExclusions provides exclusions) {
                 val pagesLayer = Modifier.fillMaxSize().graphicsLayer {
-                    val p = sheet.value.coerceIn(0f, 1f)
-                    translationY = cardRect(p, currentBounds(), size).top
-                    alpha = playerContentAlpha(p)
+                    val raw = sheet.value                       // 允许 (1, 1+72dp/travel] 的过拖位移
+                    translationY = cardRect(raw, currentBounds(), size).top
+                    alpha = playerContentAlpha(raw.coerceIn(0f, 1f))
                 }
-                Box(Modifier.fillMaxSize().backdropSource(contentSource).graphicsLayer {
+                Box(Modifier.fillMaxSize().backdropSource(contentSource, enabled = overlayActive).graphicsLayer {
                     alpha = (sheet.value / .18f).coerceIn(0f, 1f)
                 }) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
@@ -378,7 +422,10 @@ internal fun PlayerSheetHost(
                                 translationX = (1f - q) * size.width
                                 alpha = if (q <= .001f && !pager.dragging) 0f else 0.25f + 0.75f * q
                             },
-                        ) { lyricsPage() }
+                        ) {
+                            if (LYRICS_OVERSCROLL_ENABLED) lyricsPage()
+                            else androidx.compose.runtime.CompositionLocalProvider(LocalOverscrollFactory provides null) { lyricsPage() }
+                        }
                     }
                 }
                 overlay(contentSource)
@@ -399,6 +446,7 @@ internal fun PlayerSheetHost(
             // 全屏封面模式：这张封面只当迷你条上的小封面用，保持原大小和圆角，跟着迷你条一起移动、淡出；
             // 大封面由跟随页面滑动的全屏封面负责（避免放大时变形、圆角对不上，以及和动态封面叠图）
             val miniOnly = shared.fullCornerPx != null
+            val artworkShape = remember { RoundedCornerShapePx() }
             if (artwork != null && full != null && full.width > 0f) {
                 Box(
                     Modifier
@@ -429,7 +477,8 @@ internal fun PlayerSheetHost(
                                 scaleY = s
                                 translationX = miniArt.left + (card.left - mini.left) - pager.value * hostSize.width + edgePull.floatValue
                                 translationY = miniArt.top + (card.top - mini.top)
-                                shape = RoundedCornerShape(miniArtCorner / s)
+                                artworkShape.radiusPx = miniArtCorner / s
+                                shape = artworkShape
                                 clip = true
                                 alpha = playerMiniAlpha(p) * (1f - abs(pager.value) * 2f).coerceIn(0f, 1f)
                                 return@graphicsLayer
@@ -451,7 +500,8 @@ internal fun PlayerSheetHost(
                             translationX = rect.left - pager.value * hostSize.width + edgePull.floatValue
                             translationY = rect.top
                             val corner = lerpFloat(miniArtCorner, shared.fullCornerPx ?: fullArtCorner, p) / scaleValue
-                            shape = RoundedCornerShape(corner)
+                            artworkShape.radiusPx = corner
+                            shape = artworkShape
                             clip = true
                             alpha = (1f - abs(pager.value) * 2f).coerceIn(0f, 1f)
                         },
@@ -470,9 +520,18 @@ private fun cardRect(p: Float, mini: Rect, full: Size) = Rect(
     bottom = lerpFloat(mini.bottom, full.height, p),
 )
 
-private class CardShape(private val rect: Rect, private val radius: Float) : Shape {
+private class CardShape : Shape {
+    var rect: Rect = Rect.Zero
+    var radius: Float = 0f
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val corner = CornerRadius(radius.coerceAtMost(rect.height / 2f).coerceAtLeast(0f))
         return Outline.Rounded(RoundRect(rect, corner))
     }
+}
+
+/** P0-9：按 px 圆角的可复用小形状，替代每帧新建的 RoundedCornerShape。 */
+private class RoundedCornerShapePx : Shape {
+    var radiusPx: Float = 0f
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
+        Outline.Rounded(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx)))
 }
