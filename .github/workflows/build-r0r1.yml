@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ci/silk-r0r1
+      - ci/silk-sm-homefix
   workflow_dispatch:
 
 permissions:
