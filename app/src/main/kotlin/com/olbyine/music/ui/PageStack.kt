@@ -42,6 +42,7 @@ import com.olbyine.music.ui.motion.CoverAnchorState
 import com.olbyine.music.ui.motion.MotionTelemetry
 import com.olbyine.music.ui.motion.SharedCoverOverlay
 import com.olbyine.music.ui.motion.SilkTuning
+import com.olbyine.music.ui.motion.LocalPageTransitioning
 import com.olbyine.music.ui.motion.visualEnvelope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -254,7 +255,7 @@ internal fun <T : Any> PageStack(
                             if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
                         },
                 )
-                if (PAGE_TRANSITION_MODE == "WINDOW" && entry.coverUrl != null) {
+                if (SilkTuning.PAGE_TRANSITION_MODE == "WINDOW" && entry.coverUrl != null) {
                     SharedCoverOverlay(
                         state = coverAnchors,
                         progress = entry.progress.value,
@@ -382,14 +383,14 @@ private fun <T> GraphicsLayerScope.pageTransform(
             t.x = 0f
             t.y = 0f
             reveal?.update(l, top, r, b, (12f * density) * (1f - wp))
-            shape = reveal
+            if (reveal != null) shape = reveal
             clip = p < .999f || pull > 0f
             alpha = pageRevealAlpha(p)
             return t
         }
         val screenRadius = startRadius * (1f - p) + 28f * density * pull
         reveal?.update(window.left, window.top, window.right, window.bottom, screenRadius / t.scale)
-        shape = reveal
+        if (reveal != null) shape = reveal
         clip = p < .999f || pull > 0f
         alpha = pageRevealAlpha(p)
         return t

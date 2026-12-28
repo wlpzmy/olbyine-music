@@ -98,6 +98,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -569,7 +570,8 @@ internal fun NeteaseCollectionScreen(
         }
     }
     val resumeKey = collectionKey(summary.kind.name, summary.id)
-    val resumePoint = remember(target.id) { LocalCollectionResume.current?.invoke(resumeKey) }
+    val resumeLookup = LocalCollectionResume.current
+    val resumePoint = remember(target.id, resumeLookup) { resumeLookup?.invoke(resumeKey) }
     val showResume = resumePoint != null && LocalResumeCollection.current != null && LocalActiveCollection.current != resumeKey
     val scopedPlay = LocalPlayNeteaseCollection.current
     val play: (Int, Boolean) -> Unit = { index, shuffle ->

@@ -1073,7 +1073,8 @@ internal fun NeteasePlaylistPage(
     val localCount = remember(allSongs, state.localMatches) { allSongs.count { it.id in state.localMatches } }
     val haptics = rememberHaptics()
     val resumeKey = collectionKey(summary.kind.name, summary.id)
-    val resumePoint = remember(playlist.id) { LocalCollectionResume.current?.invoke(resumeKey) }
+    val resumeLookup = LocalCollectionResume.current
+    val resumePoint = remember(playlist.id, resumeLookup) { resumeLookup?.invoke(resumeKey) }
     val showResume = resumePoint != null && LocalResumeCollection.current != null && LocalActiveCollection.current != resumeKey
     val scopedPlay = LocalPlayNeteaseCollection.current
     val play: (Int, Boolean) -> Unit = { index, shuffle ->

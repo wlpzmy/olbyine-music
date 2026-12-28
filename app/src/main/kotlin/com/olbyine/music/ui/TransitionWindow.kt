@@ -6,6 +6,13 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import com.olbyine.music.ui.motion.SilkTuning
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.composed
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 
 /**
  * S2：转场窗口（可观察 State，只供 graphicsLayer / draw / snapshotFlow 读取，不参与组合读）。
@@ -34,10 +41,9 @@ internal fun transitionEffectBypassed(): Boolean =
     }
 
 /** S/M 探针锚点（规划B C-32）：布局变化时把控件 root 矩形写入 MotionTelemetry.anchors（原 TransitionProbe.kt 并入，控制新增 main 文件数≤10）。 */
-internal fun androidx.compose.ui.Modifier.layoutAnchor(key: String): androidx.compose.ui.Modifier =
-    androidx.compose.ui.composed {
-        androidx.compose.ui.layout.onGloballyPositioned {
-            val r = it.boundsInRoot()
-            com.olbyine.music.ui.motion.MotionTelemetry.anchor(key, r.left, r.top, r.right, r.bottom)
-        }
+internal fun Modifier.layoutAnchor(key: String): Modifier = composed {
+    onGloballyPositioned { coords ->
+        val r = coords.boundsInRoot()
+        com.olbyine.music.ui.motion.MotionTelemetry.anchor(key, r.left, r.top, r.right, r.bottom)
     }
+}

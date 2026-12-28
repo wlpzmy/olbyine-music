@@ -852,7 +852,7 @@ internal fun Modifier.transitionBlur(radius: Dp): Modifier {
     return if (android.os.Build.VERSION.SDK_INT < 31 || (transition.value && !SilkTuning.BLUR_DURING_TRANSITION)) this
     else this.graphicsLayer {
         val px = radius.toPx()
-        renderEffect = androidx.compose.ui.graphics.BlurEffect(px, px, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+        renderEffect = androidx.compose.ui.graphics.BlurEffect(px, px, androidx.compose.ui.graphics.TileMode.Clamp)
     }
 }
 

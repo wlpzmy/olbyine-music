@@ -162,11 +162,11 @@ private object FrameProbeState {
         }
 
         override fun onCoverOverlay(alpha: Float, tNs: Long) {
-            coverOverlayStream.add(tNs, alpha)
+            coverOverlayStream.add(tNs, alpha, 0f)
         }
 
         override fun onCoverPage(alpha: Float, tNs: Long) {
-            coverPageStream.add(tNs, alpha)
+            coverPageStream.add(tNs, alpha, 0f)
         }
 
         override fun onLayer(tag: String, translationY: Float, tNs: Long) {
