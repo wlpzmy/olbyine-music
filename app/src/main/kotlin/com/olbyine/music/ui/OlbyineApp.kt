@@ -782,17 +782,10 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             lyricsWarm = true
         }
     }
-    LaunchedEffect(sheetPresentState.value, sheetSettledOpenState.value) {
-        if (sheetSettledOpenState.value) {
-            playerWarm = false
-        } else if (!sheetPresentState.value && PLAYER_PREWARM_ENABLED) {
-            delay(PREWARM_IDLE_DELAY_MS)
-            playerWarm = true
-        }
-    }
+    // 坏包修复：预组合整页 PlayerSheetHost 会在首页覆盖全屏 pointerInput，拦截所有点击（300ms 后无响应）；
+    // 预组合开关默认关闭，只有显式开启才组 sheet，且 sheetSlotComposedFor 仍要求 sheet 在场。
     LaunchedEffect(sheetPresentState.value) { if (!sheetPresentState.value) lyricsWarm = false }
-    val sheetSlotComposed = remember { derivedStateOf { sheetPresentState.value || playerWarm } }
-    val sheetHidden = remember { derivedStateOf { !sheetPresentState.value } }
+    val sheetSlotComposed = remember { derivedStateOf { sheetSlotComposedFor(sheetPresentState.value, playerWarm) } }
     // 开了监听却没有任何软件可听时，播放页一收起就退出监听：
     // 否则底栏的歌曲是空的，整条播放栏都不见了
     LaunchedEffect(playerOpen, listening, external == null) {
@@ -932,7 +925,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     alpha = if (mainOccludedState.value) 0f else 1f
                 },
         ) {
-            MainMotionHost(paused = sheetHidden) {
+            MainMotionHost(paused = mainOccludedState) {
             CompositionLocalProvider(LocalTrackActions provides trackActions, LocalNeteaseLike provides neteaseLike, LocalLxFavorites provides viewModel.lxPlaylists.favoriteIdsFlow, LocalLxFavoriteToggle provides viewModel::toggleLxFavorite, LocalGlassPopupHost provides basePopups, LocalOpenWebDav provides { webDavOpen = true }, LocalAppLayout provides appLayout, LocalLyricFeed provides LyricFeed(playerLyrics, playerLyrics.trackId, miniClock, state.settings.lyricTranslation), LocalNeteaseComments provides openComments, LocalScComments provides openScComments, LocalSearchSoundCloud provides searchSoundCloud, LocalNeteaseProfile provides openNeteaseProfile, LocalNeteaseChat provides openChat, LocalNeteaseLinks provides openNeteaseLink, LocalOpenArtist provides openArtist, LocalOpenArtistWith provides openArtistWith, LocalIsPlaying provides { playerState.playback.isPlaying }, LocalPlayerLaunch provides { bounds -> if (sheet.value < 0.001f && !sheet.dragging) launchBounds = bounds }) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -3207,8 +3200,11 @@ internal fun MiniPlayerRow(
 
 internal enum class RefreshMode { SYSTEM, PLAYER, LYRICS, CARD }
 
-// M1：PlayerPage 空闲 300ms 预组合、关闭后保留 2s
-private const val PLAYER_PREWARM_ENABLED = true
+// M1：PlayerPage 空闲预组合（坏包修复后默认 false——预组合的全屏 PlayerSheetHost 会拦截首页点击）
+internal const val PLAYER_PREWARM_ENABLED = false
+/** 首页/主界面是否组合播放页插槽：只有 sheet 在场才组合，预组合开关关闭时 playerWarm 一律不生效。 */
+internal fun sheetSlotComposedFor(sheetPresent: Boolean, playerWarm: Boolean): Boolean =
+    sheetPresent || (PLAYER_PREWARM_ENABLED && playerWarm)
 private const val PREWARM_IDLE_DELAY_MS = 300L
 private const val PREWARM_KEEP_AFTER_CLOSE_MS = 2_000L
 // M4：帧预算治理开关（false 回 R1 行为）
