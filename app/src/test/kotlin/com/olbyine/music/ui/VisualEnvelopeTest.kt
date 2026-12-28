@@ -34,7 +34,8 @@ class VisualEnvelopeTest {
     }
 
     @Test fun silkProgressSwitchOn() {
-        assertEquals(.5f / .95f, silkVisualProgress(.5f), 1e-5f)
+        assertEquals(.5f, silkVisualProgress(.5f), 1e-5f)
+        assertEquals(1f, silkVisualProgress(.95f), 0f)
         assertEquals(1f, silkVisualProgress(1f), 0f)
     }
 

@@ -3,6 +3,7 @@ package com.olbyine.music.ui
 import androidx.compose.ui.geometry.Rect
 import com.olbyine.music.ui.motion.PlayerOverdragLayers
 import com.olbyine.music.ui.motion.SilkTuning
+import com.olbyine.music.ui.motion.silkVisualProgress
 import kotlin.math.pow
 
 internal fun playerArtworkRect(progress: Float, mini: Rect, full: Rect): Rect {
@@ -133,12 +134,26 @@ internal const val MOTION_VISUAL_ENVELOPE_ENABLED = true
 internal const val SHEET_VISIBLE_PROGRESS_REMAP = true
 internal const val VISUAL_ENVELOPE_KNEE = 0.95f
 
-/** p_vis：p≥0.95 即视为视觉 1（几何全落位）；开关关闭时恒等夹紧。 */
+/** 视觉包络起坡点：0..START 线性，START..KNEE 用 C1 Hermite 减速到 0 斜率并落到 1。 */
+internal const val VISUAL_ENVELOPE_START = 0.80f
+
+/**
+ * p_vis：Smooth C1 视觉包络（修复旧线性 p/0.95 在 KNEE 处斜率突降为 0 导致的末段急停抽动）。
+ * p≥0.95 视觉落位 1，但进入 1 时速度为 0（柔和渐进、无突跳）；开关关闭时恒等夹紧。
+ */
 internal fun motionVisualProgress(p: Float): Float {
     if (!MOTION_VISUAL_ENVELOPE_ENABLED) return p.coerceIn(0f, 1f)
-    if (p <= 0f) return 0f
-    if (p >= 1f) return 1f
-    return if (p < VISUAL_ENVELOPE_KNEE) p / VISUAL_ENVELOPE_KNEE else 1f
+    val c = p.coerceIn(0f, 1f)
+    return silkVisualProgress(c, start = VISUAL_ENVELOPE_START, end = VISUAL_ENVELOPE_KNEE)
+}
+
+/** 封面交接渐变：raw∈[KNEE, END] 用 smoothstep 把飞行封面交接到页面封面，消除 0.999 硬切突跳。 */
+internal const val SHEET_ARTWORK_HANDOFF_ENABLED = true
+internal const val SHEET_ARTWORK_HANDOFF_END = 0.997f
+internal fun sheetArtworkHandoff(raw: Float): Float {
+    if (!SHEET_ARTWORK_HANDOFF_ENABLED) return if (raw < 0.999f) 0f else 1f
+    val t = ((raw.coerceIn(0f, 1f) - VISUAL_ENVELOPE_KNEE) / (SHEET_ARTWORK_HANDOFF_END - VISUAL_ENVELOPE_KNEE)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
 }
 
 /** raw=sheet.value（可 >1 过拖）；视觉进度：先夹紧到 0..1 再走包络。 */

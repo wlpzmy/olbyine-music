@@ -70,6 +70,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -926,7 +927,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                 },
         ) {
             MainMotionHost(paused = mainOccludedState) {
-            CompositionLocalProvider(LocalTrackActions provides trackActions, LocalNeteaseLike provides neteaseLike, LocalLxFavorites provides viewModel.lxPlaylists.favoriteIdsFlow, LocalLxFavoriteToggle provides viewModel::toggleLxFavorite, LocalGlassPopupHost provides basePopups, LocalOpenWebDav provides { webDavOpen = true }, LocalAppLayout provides appLayout, LocalLyricFeed provides LyricFeed(playerLyrics, playerLyrics.trackId, miniClock, state.settings.lyricTranslation), LocalNeteaseComments provides openComments, LocalScComments provides openScComments, LocalSearchSoundCloud provides searchSoundCloud, LocalNeteaseProfile provides openNeteaseProfile, LocalNeteaseChat provides openChat, LocalNeteaseLinks provides openNeteaseLink, LocalOpenArtist provides openArtist, LocalOpenArtistWith provides openArtistWith, LocalIsPlaying provides { playerState.playback.isPlaying }, LocalPlayerLaunch provides { bounds -> if (sheet.value < 0.001f && !sheet.dragging) launchBounds = bounds }) {
+            CompositionLocalProvider(LocalSheetPresentForMini provides { sheetPresentState.value }, LocalTrackActions provides trackActions, LocalNeteaseLike provides neteaseLike, LocalLxFavorites provides viewModel.lxPlaylists.favoriteIdsFlow, LocalLxFavoriteToggle provides viewModel::toggleLxFavorite, LocalGlassPopupHost provides basePopups, LocalOpenWebDav provides { webDavOpen = true }, LocalAppLayout provides appLayout, LocalLyricFeed provides LyricFeed(playerLyrics, playerLyrics.trackId, miniClock, state.settings.lyricTranslation), LocalNeteaseComments provides openComments, LocalScComments provides openScComments, LocalSearchSoundCloud provides searchSoundCloud, LocalNeteaseProfile provides openNeteaseProfile, LocalNeteaseChat provides openChat, LocalNeteaseLinks provides openNeteaseLink, LocalOpenArtist provides openArtist, LocalOpenArtistWith provides openArtistWith, LocalIsPlaying provides { playerState.playback.isPlaying }, LocalPlayerLaunch provides { bounds -> if (sheet.value < 0.001f && !sheet.dragging) launchBounds = bounds }) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 containerColor = MaterialTheme.colorScheme.background,
@@ -2851,6 +2852,95 @@ private fun TabRowContent(tabs: List<DockTab>, accent: Boolean, modifier: Modifi
     }
 }
 
+/** 主界面底部小卡是否被播放页占用；只在迷你条内部读取，避免整棵主内容重组。SheetSlot 内默认 false。 */
+private val LocalSheetPresentForMini = androidx.compose.runtime.compositionLocalOf<() -> Boolean> { { false } }
+
+/** 跑马灯相位按曲目 id+标题共享，主小卡与播放页飞行副本读取同一绝对时钟，切换时无缝不跳。 */
+private object MiniMarqueeClock {
+    private val starts = HashMap<String, Long>()
+    fun start(key: String): Long = starts.getOrPut(key) { android.os.SystemClock.uptimeMillis() }
+}
+
+private const val MINI_MARQUEE_DELAY_MS = 1_800L
+
+/** 无缝双副本跑马灯：首尾相接循环无回跳；溢出停止/减少动效时退回静态省略。 */
+@Composable
+private fun MiniMarqueeText(
+    text: String,
+    marqueeKey: String,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val reduce = LocalReduceMotion.current
+    val sheetPresent = LocalSheetPresentForMini.current()
+    if (reduce || sheetPresent) {
+        Text(
+            text,
+            modifier.fillMaxWidth(),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = style,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+        )
+        return
+    }
+    val density = LocalDensity.current
+    val gapPx = with(density) { 44.dp.toPx() }
+    val gapDp = with(density) { gapPx.toDp() }
+    val velocity = with(density) { 28.dp.toPx() }
+    var boxW by remember { mutableIntStateOf(0) }
+    var textW by remember(text) { mutableIntStateOf(0) }
+    val overflow = boxW > 0 && textW > boxW
+    var frameMs by remember { mutableStateOf(android.os.SystemClock.uptimeMillis()) }
+    val startMs = remember(marqueeKey) { MiniMarqueeClock.start(marqueeKey) }
+    LaunchedEffect(overflow, marqueeKey) {
+        if (!overflow) return@LaunchedEffect
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { frameMs = android.os.SystemClock.uptimeMillis() }
+        }
+    }
+    Box(modifier.clipToBounds().onSizeChanged { boxW = it.width }) {
+        Row(
+            Modifier
+                .wrapContentWidth(Alignment.Start, unbounded = true)
+                .graphicsLayer {
+                    if (overflow) {
+                        val travel = (textW + gapPx).coerceAtLeast(1f)
+                        val elapsed = (frameMs - startMs - MINI_MARQUEE_DELAY_MS).coerceAtLeast(0L) / 1000f
+                        translationX = -((elapsed * velocity) % travel)
+                    } else {
+                        translationX = 0f
+                    }
+                },
+        ) {
+            Text(
+                text,
+                maxLines = 1,
+                softWrap = false,
+                overflow = if (overflow) TextOverflow.Visible else TextOverflow.Ellipsis,
+                style = style,
+                fontWeight = FontWeight.SemiBold,
+                color = color,
+                onTextLayout = { layout -> if (layout.size.width != textW) textW = layout.size.width },
+            )
+            if (overflow) {
+                Spacer(Modifier.width(gapDp))
+                Text(
+                    text,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Visible,
+                    style = style,
+                    fontWeight = FontWeight.SemiBold,
+                    color = color,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun MiniPlayerSurface(
     track: Track,
@@ -3072,7 +3162,7 @@ internal fun MiniPlayerRow(
         if (showArtwork) {
             AnimatedContent(
                 targetState = track,
-                contentKey = { it.coverPath ?: it.artworkUrl ?: it.id },
+                contentKey = { it.id },
                 transitionSpec = { skipTransition(direction, travel / 2, reduce) },
                 label = "mini-art",
             ) { shown -> TrackArtwork(shown, Modifier.size(MiniArtSize).onGloballyPositioned { artBounds(it.boundsInRoot()) }, corner = OlbyineTokens.Corner.thumb) }
@@ -3085,17 +3175,12 @@ internal fun MiniPlayerRow(
                 transitionSpec = { skipTransition(direction, travel, reduce) },
                 label = "mini-title",
             ) { shown ->
-                Text(
-                    shown.title,
-                    Modifier.fillMaxWidth().then(
-                        if (interactive && !reduce) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 2_200, velocity = 28.dp)
-                        else Modifier,
-                    ),
-                    maxLines = 1,
-                    overflow = if (interactive && !reduce) TextOverflow.Clip else TextOverflow.Ellipsis,
+                MiniMarqueeText(
+                    text = shown.title,
+                    marqueeKey = shown.id + "\u0000" + shown.title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             val lyricStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
@@ -3136,23 +3221,23 @@ internal fun MiniPlayerRow(
                 .then(if (interactive) Modifier.pressable(label = "播放或暂停", onClick = onToggle) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            if (playback.isBuffering) {
-                OlbyineSpinner(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurface)
-            } else {
-                AnimatedContent(
-                    targetState = playback.isPlaying,
-                    transitionSpec = {
-                        (fadeIn(tween(140)) + scaleIn(initialScale = .7f, animationSpec = tween(160, easing = OlbyineTokens.Motion.easeOut)))
-                            .togetherWith(fadeOut(tween(90)))
-                    },
-                    label = "mini-play",
-                ) { playing ->
-                    StyledIcon(
-                        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        if (playing) "暂停" else "播放",
-                        Modifier.size(28.dp).then(morphBlur()),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
+            val miniPlayVisual = when {
+                playback.isBuffering -> 0
+                playback.isPlaying -> 1
+                else -> 2
+            }
+            androidx.compose.animation.Crossfade(
+                targetState = miniPlayVisual,
+                animationSpec = tween(if (reduce) 0 else 160, easing = OlbyineTokens.Motion.easeOut),
+                label = "mini-play",
+            ) { visual ->
+                // 固定 28dp 容器，缓冲/播放/暂停只做透明度交叉淡化，不再缩放换位跳变
+                Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                    when (visual) {
+                        0 -> OlbyineSpinner(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurface)
+                        1 -> StyledIcon(Icons.Rounded.Pause, "暂停", Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        else -> StyledIcon(Icons.Rounded.PlayArrow, "播放", Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    }
                 }
             }
         }

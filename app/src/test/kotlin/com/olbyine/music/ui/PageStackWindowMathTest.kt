@@ -24,7 +24,7 @@ class PageStackWindowMathTest {
 
     @Test fun visibilityRemapReachesOneAtKnee() {
         assertEquals(1f, motionVisualProgress(.95f), 0f)
-        assertEquals(.5f / .95f, motionVisualProgress(.5f), 1e-5f)
+        assertEquals(.5f, motionVisualProgress(.5f), 1e-5f)
         assertTrue(motionVisualProgress(.94f) <= 1f)
         assertEquals(1f, sheetVisualProgress(1.3f), 0f)
     }

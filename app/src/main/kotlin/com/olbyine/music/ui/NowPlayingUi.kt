@@ -311,6 +311,21 @@ internal fun PlayerPage(
             }
         }
     }
+    // 展开播放页时全屏隐藏系统栏会让 insets 异步变化；对安全区做等值渐变，避免末段元素瞬时重排
+    val pageDensity = LocalDensity.current
+    val pageReduce = LocalReduceMotion.current
+    val rawStatusTop = with(pageDensity) { WindowInsets.statusBars.getTop(pageDensity).toDp() }
+    val rawNavBottom = with(pageDensity) { WindowInsets.navigationBars.getBottom(pageDensity).toDp() }
+    val statusTopInset by animateDpAsState(
+        rawStatusTop,
+        tween(if (pageReduce) 0 else 260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "page-status-inset",
+    )
+    val navBottomInset by animateDpAsState(
+        rawNavBottom,
+        tween(if (pageReduce) 0 else 260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "page-nav-inset",
+    )
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { shared.pageCoordinates = it }) {
         val shortLandscape = maxWidth > maxHeight && maxHeight < 500.dp
         val fullCover = state.settings.fullScreenCover && maxHeight > maxWidth &&
@@ -357,7 +372,7 @@ internal fun PlayerPage(
                 menu = { playerMenu(track) },
                 onCoverLongPress = onCoverLongPress,
             )
-        } else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        } else Column(Modifier.fillMaxSize().padding(top = statusTopInset, bottom = navBottomInset)) {
             if (shortLandscape) Spacer(Modifier.height(6.dp)) else PlayerTopBar(
                 eyebrow = when {
                     listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
@@ -1215,7 +1230,8 @@ private fun PlayerArtwork(
     val reduce = LocalReduceMotion.current
     val scaleState = animateFloatAsState(
         targetValue = if (playing) 1f else .9f,
-        animationSpec = spring(dampingRatio = .86f, stiffness = 260f),
+        // 临界阻尼零过冲：播放/暂停切换时封面呼吸渐变收尾，不再回弹抽一下
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 260f),
         label = "cover-breath",
     )
     shared.scale = scaleState
@@ -1236,7 +1252,7 @@ private fun PlayerArtwork(
     ) {
     AnimatedContent(
         targetState = track,
-        contentKey = { it.coverPath ?: it.id },
+        contentKey = { it.id },
         transitionSpec = {
             if (reduce) fadeIn(tween(OlbyineTokens.Motion.routeMs)) togetherWith fadeOut(tween(160))
             else (
@@ -1258,7 +1274,7 @@ private fun PlayerArtwork(
                     val s = scaleState.value
                     scaleX = s
                     scaleY = s
-                    alpha = if (shared.transitioning()) 0f else 1f
+                    alpha = shared.artworkHandoff()
                 }
                 .tiltLayer(tilt)
                 .shadow(
@@ -1699,19 +1715,24 @@ private fun SolidPlayButton(kind: TransportKind, playback: PlaybackState, onTogg
 
 @Composable
 private fun PlayPauseGlyph(playback: PlaybackState, size: Dp, tint: Color) {
-    if (playback.isBuffering) {
-        OlbyineSpinner(Modifier.size(size * .5f), color = tint, strokeWidth = 2.5.dp)
-    } else {
-        AnimatedContent(
-            targetState = playback.isPlaying,
-            transitionSpec = {
-                (fadeIn(tween(160, easing = OlbyineTokens.Motion.easeOut)) +
-                    scaleIn(initialScale = .8f, animationSpec = appleSpring(response = .22f)))
-                    .togetherWith(fadeOut(tween(90)) + scaleOut(targetScale = .6f, animationSpec = tween(120, easing = OlbyineTokens.Motion.easeOut)))
-            },
-            label = "play-state",
-        ) { isPlaying ->
-            StyledIcon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(size).then(morphBlur()), tint = tint)
+    val reduce = LocalReduceMotion.current
+    val visual = when {
+        playback.isBuffering -> 0
+        playback.isPlaying -> 1
+        else -> 2
+    }
+    androidx.compose.animation.Crossfade(
+        targetState = visual,
+        animationSpec = tween(if (reduce) 0 else 160, easing = OlbyineTokens.Motion.easeOut),
+        label = "play-state",
+    ) { state ->
+        // 固定尺寸容器 + 纯透明度交叉淡化：状态切换不再缩放/位移突跳
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+            when (state) {
+                0 -> OlbyineSpinner(Modifier.size(size * .5f), color = tint, strokeWidth = 2.5.dp)
+                1 -> StyledIcon(Icons.Rounded.Pause, null, Modifier.size(size), tint = tint)
+                else -> StyledIcon(Icons.Rounded.PlayArrow, null, Modifier.size(size), tint = tint)
+            }
         }
     }
 }

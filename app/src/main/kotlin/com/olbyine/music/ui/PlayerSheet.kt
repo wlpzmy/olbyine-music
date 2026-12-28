@@ -178,6 +178,8 @@ internal class SharedArtworkState {
     var fullCornerPx by mutableStateOf<Float?>(null)
     /** 播放页展开进度（0 收起，1 完全展开），供全屏封面在动画末段与过渡封面交叉淡入。 */
     var progress: () -> Float = { 1f }
+    /** 末段封面交接透明度：0=只画飞行封面，1=只画页面封面，中间 smoothstep 渐变。 */
+    var artworkHandoff: () -> Float = { 1f }
 }
 
 private enum class DragAxis { UNDECIDED, SHEET, PAGER, REJECTED }
@@ -229,6 +231,7 @@ internal fun PlayerSheetHost(
     val fullArtCorner = with(density) { OlbyineTokens.Corner.artwork.toPx() }
     shared.transitioning = { sheet.value < 0.999f || sheet.dragging }
     shared.progress = { sheetVisualProgress(sheet.value) }
+    shared.artworkHandoff = { sheetArtworkHandoff(sheet.value) }
     val transitionActive = remember { derivedStateOf { sheet.value < 0.999f || sheet.dragging } }
     val overdragState = remember { derivedStateOf { if (!SHEET_OVERDRAG_TIERED_ENABLED) 0f else sheetOverdragPx(sheet.value, currentBounds().top.coerceAtLeast(1f)) } }
     val ogLayers = playerOverdragLayers(overdragState.value, androidx.compose.ui.platform.LocalDensity.current.density)
@@ -488,8 +491,8 @@ internal fun PlayerSheetHost(
                         )
                         .graphicsLayer {
                             val p = sheetVisualProgress(sheet.value)
-                            val visible = (sheet.value < 0.999f || sheet.dragging) && abs(pager.value) < 0.5f
-                            if (!visible) {
+                            val pagerOff = abs(pager.value) >= 0.5f
+                            if (pagerOff) {
                                 alpha = 0f
                                 return@graphicsLayer
                             }
@@ -537,7 +540,7 @@ internal fun PlayerSheetHost(
                             artworkShape.radiusPx = corner
                             shape = artworkShape
                             clip = true
-                            alpha = (1f - abs(pager.value) * 2f).coerceIn(0f, 1f)
+                            alpha = ((1f - sheetArtworkHandoff(sheet.value)) * (1f - abs(pager.value) * 2f)).coerceIn(0f, 1f)
                         },
                 ) { artwork() }
             }
