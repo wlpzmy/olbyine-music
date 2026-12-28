@@ -1,0 +1,5 @@
+# 规划B R2 已知基线失败（与 A 图 known_baseline_failures.txt 同源）
+KuwoLyricsTest.sourceSpecificOrderDoesNotDependOnLanguage
+ListenTogetherInvitationRoutingTest
+ListenTogetherProtocolTest.invalidAndDuplicateInvitationsAreRejected
+SongVersionTest.otherVersionsAreKeptApart

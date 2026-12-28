@@ -484,6 +484,14 @@ private fun PlayerBody(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.weight(1f))
+            val overdrag = LocalSheetOverdrag.current
+            Box(
+                Modifier
+                    .layoutAnchor("player.cover")
+                    .graphicsLayer {
+                        translationY = -(SHEET_OVERDRAG_ARTWORK_WEIGHT - SHEET_OVERDRAG_CONTENT_WEIGHT) * overdrag.value
+                    },
+            ) {
             PlayerArtwork(
                 track = track,
                 size = coverSize,
@@ -493,16 +501,22 @@ private fun PlayerBody(
                 direction = rememberSkipDirection(state.playback.currentIndex, state.playback.mediaItemCount),
                 onLongPress = onCoverLongPress,
             )
+            }
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.height(18.dp))
-            TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null, state.lxFavorites)
+            Box(Modifier.layoutAnchor("player.title")) {
+                TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null, state.lxFavorites)
+            }
             Spacer(Modifier.height(14.dp))
-            SeekBar(
-                playback = state.playback,
-                fallbackDuration = track.durationMs,
-                onSeek = onSeek,
-            ) { PlaybackBadges(state, track, listening) }
+            Box(Modifier.layoutAnchor("player.seek")) {
+                SeekBar(
+                    playback = state.playback,
+                    fallbackDuration = track.durationMs,
+                    onSeek = onSeek,
+                ) { PlaybackBadges(state, track, listening) }
+            }
             Spacer(Modifier.height(6.dp))
+            Box(Modifier.layoutAnchor("player.transport")) {
             TransportControls(
                 playback = state.playback,
                 glass = glass,
@@ -523,6 +537,7 @@ private fun PlayerBody(
                         }
                     },
             )
+            }
             AnimatedVisibility(
                 visible = showPreview,
                 enter = fadeIn(tween(180)) + expandVertically(tween(220)),

@@ -4,6 +4,11 @@ package com.olbyine.music.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import com.olbyine.music.ui.motion.ContentOverscrollScope
+import com.olbyine.music.ui.motion.SilkTuning
+import com.olbyine.music.ui.motion.visualEnvelope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
@@ -75,8 +80,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.slideInVertically
 import androidx.compose.runtime.Stable
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Public
@@ -641,18 +644,20 @@ internal fun LibraryScreen(
                     val sameSection = initialState.section == targetState.section
                     when {
                         sameSection && !initialState.drilledIn && targetState.drilledIn ->
-                            (fadeIn(tween(220, delayMillis = 40, easing = OlbyineTokens.Motion.easeOut)) +
-                                slideInVertically(tween(300, easing = OlbyineTokens.Motion.easeOut)) { it / 14 })
-                                .togetherWith(fadeOut(tween(160)))
+                            if (SilkTuning.LIBRARY_DRILL_FADE_ONLY) fadeIn(tween(180, delayMillis = 40, easing = OlbyineTokens.Motion.easeOut)).togetherWith(fadeOut(tween(160)))
+                            else fadeIn(tween(180, delayMillis = 40, easing = OlbyineTokens.Motion.easeOut)).togetherWith(fadeOut(tween(160)))
                         sameSection && initialState.drilledIn && !targetState.drilledIn ->
-                            fadeIn(tween(200, delayMillis = 30, easing = OlbyineTokens.Motion.easeOut))
-                                .togetherWith(fadeOut(tween(160)) + slideOutVertically(tween(ALBUM_EXIT_MS, easing = OlbyineTokens.Motion.easeOut)) { it / 14 })
+                            fadeIn(tween(160)).togetherWith(fadeOut(tween(160)))
                         else -> fadeIn(tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut))
                             .togetherWith(fadeOut(tween(OlbyineTokens.Motion.quickMs)))
                     }
                 },
                 label = "library-section",
             ) { page ->
+                val drillTransition = remember { derivedStateOf { PAGE_TRANSITION_GATING_ENABLED && transition.currentState != transition.targetState } }
+                val drillOrigin = AppTouchOrigin.recentBounds()
+                val drillWindow = LIBRARY_DRILL_WINDOW && SilkTuning.LIBRARY_DRILL_WINDOW
+                val drillEnvelope = if (drillWindow) visualEnvelope(if (drillWindow) 0.9f else 1f, 0.80f, 0.95f) else 1f
                 val section = page.section
                 val openAlbum = remember(albums, page.albumKey) { albums.firstOrNull { it.key == page.albumKey } }
                 val albumOpen = section == LibrarySection.ALBUMS && openAlbum != null
@@ -667,9 +672,11 @@ internal fun LibraryScreen(
                 }
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalSharedAlbum provides SharedAlbumScope(this@SharedTransitionLayout, this@AnimatedContent),
+                    LocalPageTransitionActive provides drillTransition,
+                    LocalPageTransitioning provides drillTransition.value,
                 ) {
                 when {
-                    !state.libraryLoaded && state.tracks.isEmpty() -> LibraryLoading(Modifier.fillMaxSize().padding(top = topPadding))
+                    !state.libraryLoaded && state.tracks.isEmpty() -> ContentOverscrollScope("library-tracks") { LibraryLoading(Modifier.fillMaxSize().padding(top = topPadding)) }
                     section == LibrarySection.ALBUMS && openAlbum == null -> {
                         val allSorted = remember(albums, albumSortMode, state.settings.albumSortDescending, state.settings.albumOrder) {
                             sortAlbums(albums, albumSortMode, state.settings.albumSortDescending, state.settings.albumOrder)
@@ -686,7 +693,7 @@ internal fun LibraryScreen(
                             "sphere" -> AlbumSphere(
                                 albums = visibleAlbums,
                                 currentTrackId = state.currentTrack?.id?.takeIf { state.playback.isPlaying },
-                                onAlbum = { albumKey = it.key },
+                                onAlbum = { resetHeaderForDrill("openAlbum"); albumKey = it.key },
                                 onPlay = { onPlayInOrder(it.tracks) },
                                 topContentPadding = topPadding,
                                 bottomContentPadding = bottomContentPadding,
@@ -697,7 +704,7 @@ internal fun LibraryScreen(
                                 currentTrackId = state.currentTrack?.id?.takeIf { state.playback.isPlaying },
                                 index = coverFlowIndex,
                                 onIndex = { coverFlowIndex = it },
-                                onAlbum = { albumKey = it.key },
+                                onAlbum = { resetHeaderForDrill("openAlbum"); albumKey = it.key },
                                 onPlay = { onPlayInOrder(it.tracks) },
                                 topContentPadding = topPadding,
                                 bottomContentPadding = bottomContentPadding,
@@ -722,7 +729,7 @@ internal fun LibraryScreen(
                                 currentTrackId = state.currentTrack?.id?.takeIf { state.playback.isPlaying },
                                 gridState = albumGridState,
                                 userScrollEnabled = !nav.scrollLocked,
-                                onAlbum = { albumKey = it.key },
+                                onAlbum = { resetHeaderForDrill("openAlbum"); albumKey = it.key },
                                 topContentPadding = topPadding,
                                 bottomContentPadding = bottomContentPadding,
                             )
@@ -731,7 +738,7 @@ internal fun LibraryScreen(
                     section == LibrarySection.COMPOSERS && openComposer == null -> ComposerGrid(
                         composers = composers,
                         query = query,
-                        onComposer = { composerKey = it.name },
+                        onComposer = { resetHeaderForDrill("openComposer"); composerKey = it.name },
                         topContentPadding = topPadding,
                         bottomContentPadding = bottomContentPadding,
                     )
@@ -2293,6 +2300,18 @@ private fun CollectionActions(
     }
 }
 
+private const val LIBRARY_DRILL_WINDOW = true
+
+internal object LibraryHeaderMetrics {
+    var lastOffsetPx: Float = 0f
+    var lastResetNs: Long = 0L
+}
+
+internal fun resetHeaderForDrill(origin: String) {
+    LibraryHeaderMetrics.lastOffsetPx = 0f
+    LibraryHeaderMetrics.lastResetNs = System.nanoTime()
+}
+
 @Composable
 private fun CollectionHeader(
     title: String,
@@ -2319,7 +2338,7 @@ private fun CollectionHeader(
             extraAction?.invoke()
         }
         if (showFan) {
-            BounceCards(fan, Modifier.padding(top = 4.dp), onCardClick = { index -> onFanCard?.invoke(fan[index]) })
+            BounceCards(fan, Modifier.padding(top = 4.dp), animateIn = SilkTuning.BOUNCE_CARDS_OPEN_MODE == "ANIMATE", onCardClick = { index -> onFanCard?.invoke(fan[index]) })
         } else {
             Spacer(Modifier.height(14.dp))
         }

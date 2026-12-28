@@ -235,3 +235,8 @@ private class StylePressNode(
         if (p > 0.001f) drawRect(overlay.copy(alpha = overlay.alpha * p.coerceIn(0f, 1f)))
     }
 }
+
+/** S/M：按压遥测钩子（门控读 MotionTelemetry.enabled，release 恒空）。 */
+internal fun pressTelemetry(key: String) {
+    if (com.olbyine.music.ui.motion.MotionTelemetry.enabled) com.olbyine.music.ui.motion.MotionTelemetry.press(key)
+}

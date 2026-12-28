@@ -757,10 +757,16 @@ private class BounceBodies(count: Int) {
     var initialised = false
 }
 
+/** S4（规划A）：出场初值比例；FINAL_STATE/无动画/已开始 → 1。 */
+internal fun bounceCardInitialScale(animateIn: Boolean, started: Boolean, mode: String = "ANIMATE"): Float =
+    if (!animateIn || mode == "FINAL_STATE" || started) 1f else 0f
+
 @Composable
 internal fun BounceCards(
     tracks: List<Track>,
     modifier: Modifier = Modifier,
+    animateIn: Boolean = true,
+    anchorPrefix: String? = null,
     cardSize: Dp = 116.dp,
     spread: Dp = 48.dp,
     push: Dp = 70.dp,
@@ -788,7 +794,7 @@ internal fun BounceCards(
             for (i in 0 until count) {
                 bodies.x[i] = slotX(i)
                 bodies.r[i] = slotR(i)
-                bodies.s[i] = if (reduce) 1f else 0f
+                bodies.s[i] = if (reduce) 1f else bounceCardInitialScale(animateIn, false, com.olbyine.music.ui.motion.SilkTuning.BOUNCE_CARDS_OPEN_MODE)
             }
             bodies.initialised = true
         }

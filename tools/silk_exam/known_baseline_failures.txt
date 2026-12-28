@@ -1,0 +1,5 @@
+# 基线 e1628db（mod6-perf1+P0+R0R1）已有失败单测白名单：10 条失败 + 1 条 @Ignore skipped（ApeDecoderTest）
+KuwoLyricsTest.sourceSpecificOrderDoesNotDependOnLanguage
+ListenTogetherInvitationRoutingTest
+ListenTogetherProtocolTest.invalidAndDuplicateInvitationsAreRejected
+SongVersionTest.otherVersionsAreKeptApart

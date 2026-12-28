@@ -1,5 +1,15 @@
 package com.olbyine.music.ui
 
+import com.olbyine.music.ui.motion.ContentOverscrollScope
+import com.olbyine.music.ui.motion.LayeredOverscroll
+import com.olbyine.music.ui.motion.MotionTelemetry
+import com.olbyine.music.ui.motion.OVERSCROLL_WEIGHT_ACTIONS
+import com.olbyine.music.ui.motion.OVERSCROLL_WEIGHT_HEADER
+import com.olbyine.music.ui.motion.overscrollLayer
+import com.olbyine.music.ui.motion.overscrollRowWeight
+import com.olbyine.music.ui.motion.silkPress
+import com.olbyine.music.ui.motion.coverOrigin
+import com.olbyine.music.ui.motion.pageCoverAnchor
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.luminance
@@ -172,7 +182,10 @@ internal fun NeteaseScreen(
     val pages = pageStack ?: remember { PageStackState<NeteasePlaylistSummary>() }
     remember(pages) { if (pages.isEmpty) state.openPlaylist?.let(pages::restore) }
     LaunchedEffect(open) {
-        if (open != null && pages.top?.id != open.id) pages.pushFromTouch(open)
+        if (open != null && pages.top?.id != open.id) {
+            val coverUrl = open.coverUrl?.let { "$it?param=500y500" }
+            pages.pushFromTouch(open, coverUrl)
+        }
         if (open == null && !pages.isEmpty) pages.pop()
     }
     val goBack: () -> Unit = {
@@ -900,10 +913,16 @@ private fun LoginCard(onLogin: () -> Unit) {
     }
 }
 
+internal fun showSearchField(trackCount: Int, allSize: Int, headerFrozen: Boolean): Boolean =
+    if (headerFrozen) trackCount > 8 else maxOf(trackCount, allSize) > 8
+
+internal fun stableTrackCount(headerCount: Int, songsSize: Int, headerFrozen: Boolean): Int =
+    if (headerFrozen) headerCount else maxOf(headerCount, songsSize)
+
 @Composable
 private fun LikedCard(playlist: NeteasePlaylistSummary, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(24.dp))
+        Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(24.dp)).coverOrigin("liked").silkPress { if (MotionTelemetry.enabled) MotionTelemetry.press("liked-card") }
             .background(Brush.linearGradient(listOf(Color(0xFFFF4D6D), Color(0xFFB72A6F))))
             .clickable(onClick = onClick)
             .padding(16.dp),
@@ -928,6 +947,8 @@ private fun LikedCard(playlist: NeteasePlaylistSummary, onClick: () -> Unit) {
 private fun PlaylistTile(playlist: NeteasePlaylistSummary, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .coverOrigin("playlist")
+            .silkPress { if (MotionTelemetry.enabled) MotionTelemetry.press("playlist") }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(6.dp),
     ) {
@@ -999,6 +1020,8 @@ internal fun NeteasePlaylistPage(
 ) {
     val allSongs = state.songs
     val summary = state.openPlaylist?.takeIf { it.id == playlist.id } ?: playlist
+    val headerSummary = remember(playlist.id) { summary }
+    val showSearch = remember(playlist.id) { summary.trackCount > 8 }
     var query by androidx.compose.runtime.saveable.rememberSaveable(playlist.id) { mutableStateOf("") }
     var sortMode by androidx.compose.runtime.saveable.rememberSaveable(playlist.id) { mutableStateOf(OnlinePlaylistSort.DEFAULT) }
     var sortDesc by androidx.compose.runtime.saveable.rememberSaveable(playlist.id) { mutableStateOf(false) }
@@ -1050,6 +1073,8 @@ internal fun NeteasePlaylistPage(
     val localCount = remember(allSongs, state.localMatches) { allSongs.count { it.id in state.localMatches } }
     val haptics = rememberHaptics()
     val resumeKey = collectionKey(summary.kind.name, summary.id)
+    val resumePoint = remember(playlist.id) { LocalCollectionResume.current?.invoke(resumeKey) }
+    val showResume = resumePoint != null && LocalResumeCollection.current != null && LocalActiveCollection.current != resumeKey
     val scopedPlay = LocalPlayNeteaseCollection.current
     val play: (Int, Boolean) -> Unit = { index, shuffle ->
         if (scopedPlay != null) scopedPlay(resumeKey, songs, index, shuffle, 0L) else onPlay(songs, index, shuffle)
@@ -1075,6 +1100,8 @@ internal fun NeteasePlaylistPage(
     Box(Modifier.fillMaxSize()) {
     val songKeys = remember(songs) { stableSongKeys(songs.map { it.id }) }
     val slide = rememberSortSlide(listState, Triple(sortMode, sortDesc, songFilter), songKeys)
+    LayeredOverscroll {
+    ContentOverscrollScope("netease-playlist") {
     androidx.compose.foundation.lazy.LazyColumn(
         Modifier.fillMaxSize(),
         state = listState,
@@ -1092,10 +1119,10 @@ internal fun NeteasePlaylistPage(
                         layout(constraints.maxWidth, placeable.height) { placeable.place(-bleedPx, 0) }
                     },
             ) {
-                Box(Modifier.matchParentSize().fadeOutBottom(.45f)) {
+                Box(Modifier.matchParentSize().fadeOutBottom(.45f).overscrollLayer(OVERSCROLL_WEIGHT_HEADER).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
                     UrlImage(
                         headerCover?.let { "$it?param=200y200" },
-                        Modifier.fillMaxSize().blur(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        Modifier.fillMaxSize().pageHeaderBlur(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     )
                     Box(
                         Modifier.fillMaxSize().background(
@@ -1109,7 +1136,7 @@ internal fun NeteasePlaylistPage(
                         ),
                     )
                 }
-            Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp)) {
+            Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp).overscrollLayer(OVERSCROLL_WEIGHT_ACTIONS).layoutAnchor("playlist.actions")) {
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 38.dp, iconSize = 19.dp)
@@ -1143,14 +1170,16 @@ internal fun NeteasePlaylistPage(
                             color = Color.White,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Text(if (summary.liked) "我喜欢的音乐" else summary.name, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(if (headerSummary.liked) "我喜欢的音乐" else headerSummary.name, Modifier.layoutAnchor("playlist.title"), style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            (if (allSongs.isNotEmpty()) "${allSongs.size} 首" else "${summary.trackCount} 首") + " · 本地已有 $localCount 首" +
-                                (summary.creator.takeIf { it.isNotBlank() && !summary.own }?.let { " · $it" } ?: "") +
-                                (summary.note.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                            "${headerSummary.trackCount.takeIf { it > 0 }?.let { "$it 首" } ?: "0 首"} · 本地已有 $localCount 首" +
+                                (headerSummary.creator.takeIf { it.isNotBlank() && !headerSummary.own }?.let { " · $it" } ?: "") +
+                                (headerSummary.note.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1213,17 +1242,18 @@ internal fun NeteasePlaylistPage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (allSongs.size > 8) {
+                if (showSearch && showSearchField(headerSummary.trackCount, allSongs.size, true)) {
                     Spacer(Modifier.height(12.dp))
-                    OlbyineSearchField(query, { query = it }, if (summary.liked) "在我喜欢的音乐中搜索" else "在歌单中搜索", Modifier.fillMaxWidth())
+                    OlbyineSearchField(query, { query = it }, if (headerSummary.liked) "在我喜欢的音乐中搜索" else "在歌单中搜索", Modifier.fillMaxWidth().layoutAnchor("playlist.search"))
                 }
-                val resumePoint = LocalCollectionResume.current?.invoke(resumeKey)
-                val resumeCollection = LocalResumeCollection.current
-                if (resumePoint != null && resumeCollection != null && LocalActiveCollection.current != resumeKey) {
-                    Spacer(Modifier.height(10.dp))
-                    CollectionResumeRow(resumePoint) {
-                        haptics.click(HapticArea.PLAYBACK)
-                        resumeCollection(resumeKey, allSongs)
+                if (showResume) {
+                    val resumeCollection = LocalResumeCollection.current
+                    if (resumePoint != null && resumeCollection != null) {
+                        Spacer(Modifier.height(10.dp))
+                        CollectionResumeRow(resumePoint) {
+                            haptics.click(HapticArea.PLAYBACK)
+                            resumeCollection(resumeKey, allSongs)
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -1231,7 +1261,7 @@ internal fun NeteasePlaylistPage(
             }
         }
         if (state.songsLoading && songs.isEmpty()) {
-            skeletonRows(10)
+            skeletonRows(10, compact = true)
         } else if (state.songsLoading) {
             item(key = "loading") { Box(itemMotion().fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() } }
         }
@@ -1251,7 +1281,7 @@ internal fun NeteasePlaylistPage(
             )
             val dim by androidx.compose.animation.core.animateFloatAsState(if (playable) 1f else .42f, tween(OlbyineTokens.Motion.standardMs), label = "row-playable")
             Row(
-                itemMotion().sortSlide(slide, songKeys[index]).fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                itemMotion().sortSlide(slide, songKeys[index]).overscrollLayer(overscrollRowWeight(index), "playlist.row$index").then(if (index == 0) Modifier.layoutAnchor("playlist.row0") else Modifier).fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .semantics { isTraversalGroup = true }
                     .background(if (selecting && song.id in chosen) MaterialTheme.colorScheme.primary.copy(alpha = .18f) else highlight)
                     .combinedClickable(
@@ -1365,6 +1395,8 @@ internal fun NeteasePlaylistPage(
         if (state.songsPartial) item(key = "more") {
             Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() }
         }
+    }
+    }
     }
 
     val showTop by remember { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 1 || listState.firstVisibleItemScrollOffset > 240 } }
@@ -1933,3 +1965,9 @@ private fun MoreTile(label: String, remaining: Int, expanded: Boolean, onClick: 
         }
     }
 }
+
+
+/** 续听行固定槽位高度（规划A U-28）。 */
+internal const val RESUME_ROW_SLOT_DP: Float = 44f
+
+private const val HEADER_FREEZE_ANIM_MS = 300

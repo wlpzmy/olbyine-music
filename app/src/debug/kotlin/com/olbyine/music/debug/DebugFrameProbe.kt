@@ -105,7 +105,24 @@ private object FrameProbeState {
     private val pageStream = MotionStream(MOTION_LIMIT)
     private val overscrollStream = MotionStream(MOTION_LIMIT)
     private val settleStream = MotionStream(Int.MAX_VALUE)
+    // S/M：新增遥测流（sheetVisual / anchors / events / handoff / layers / backdrop / contentBounce / overdrag / dismiss / press）。
+    private val sheetVisualStream = MotionStream(MOTION_LIMIT)
+    private val frameAnchorStream = MotionStream(MOTION_LIMIT)
+    private val coverOverlayStream = MotionStream(MOTION_LIMIT)
+    private val coverPageStream = MotionStream(MOTION_LIMIT)
+    private val contentBounceStream = MotionStream(MOTION_LIMIT)
+    private val overdragStream = MotionStream(MOTION_LIMIT)
+    private val dismissStream = MotionStream(MOTION_LIMIT)
+    private val anchorRows = JSONArray()
+    private val eventRows = JSONArray()
+    private val layerRows = JSONArray()
+    private val backdropRows = JSONArray()
+    private val backdropDeltaRows = JSONArray()
+    private val pressRows = JSONArray()
+    private var lastBackdropRecords = 0
     private var durationMs = 0L
+
+    private fun jcopy(src: JSONArray): JSONArray = synchronized(src) { JSONArray(src.toString()) }
 
     private val motionSink = object : MotionTelemetry.Sink {
         override fun onSheet(value: Float, travelPx: Float, tNs: Long) {
@@ -122,6 +139,69 @@ private object FrameProbeState {
 
         override fun onSettle(to: Float, velocity: Float, stiffness: Float, dampingRatio: Float) {
             settleStream.add(0L, to, velocity, stiffness, dampingRatio)
+        }
+
+        override fun onSheetVisual(pVis: Float, alpha: Float, tNs: Long) {
+            sheetVisualStream.add(tNs, pVis, alpha)
+        }
+
+        override fun onAnchor(key: String, l: Float, t: Float, r: Float, b: Float, tNs: Long) {
+            synchronized(anchorRows) {
+                if (anchorRows.length() < MOTION_LIMIT) anchorRows.put(JSONArray().put(tNs).put(key).put(l.toDouble()).put(t.toDouble()).put(r.toDouble()).put(b.toDouble()))
+            }
+        }
+
+        override fun onFrameAnchor(key: String, l: Float, t: Float, r: Float, b: Float, tNs: Long) {
+            frameAnchorStream.add(tNs, l, t, r, b)
+        }
+
+        override fun onEvent(name: String, tNs: Long) {
+            synchronized(eventRows) {
+                if (eventRows.length() < MOTION_LIMIT) eventRows.put(JSONArray().put(tNs).put(name))
+            }
+        }
+
+        override fun onCoverOverlay(alpha: Float, tNs: Long) {
+            coverOverlayStream.add(tNs, alpha)
+        }
+
+        override fun onCoverPage(alpha: Float, tNs: Long) {
+            coverPageStream.add(tNs, alpha)
+        }
+
+        override fun onLayer(tag: String, translationY: Float, tNs: Long) {
+            synchronized(layerRows) {
+                if (layerRows.length() < MOTION_LIMIT) layerRows.put(JSONArray().put(tNs).put(tag).put(translationY.toDouble()))
+            }
+        }
+
+        override fun onBackdrop(tag: String, records: Int) {
+            val delta = records - lastBackdropRecords
+            lastBackdropRecords = records
+            synchronized(backdropRows) {
+                if (backdropRows.length() < MOTION_LIMIT) backdropRows.put(JSONArray().put(tag).put(records))
+            }
+            synchronized(backdropDeltaRows) {
+                if (backdropDeltaRows.length() < MOTION_LIMIT) backdropDeltaRows.put(JSONArray().put(tag).put(delta))
+            }
+        }
+
+        override fun onContentBounce(headerPx: Float, row0Px: Float, containerPx: Float, tNs: Long) {
+            contentBounceStream.add(tNs, headerPx, row0Px, containerPx)
+        }
+
+        override fun onOverdrag(contentPx: Float, artworkPx: Float, bgPx: Float, tNs: Long) {
+            overdragStream.add(tNs, contentPx, artworkPx, bgPx)
+        }
+
+        override fun onDismiss(close: Boolean, value: Float, velocity: Float, draggedPx: Float, tNs: Long) {
+            dismissStream.add(tNs, if (close) 1f else 0f, value, velocity, draggedPx)
+        }
+
+        override fun onPress(key: String, tNs: Long) {
+            synchronized(pressRows) {
+                if (pressRows.length() < MOTION_LIMIT) pressRows.put(JSONArray().put(tNs).put(key))
+            }
         }
     }
 
@@ -321,7 +401,26 @@ private object FrameProbeState {
         motion.put("page", pageSnap.pairJson())
         motion.put("overscroll", overscrollSnap.overscrollJson())
         motion.put("settles", settleSnap.settleJson())
-        motion.put("truncated", sheetSnap.truncated || pageSnap.truncated || overscrollSnap.truncated)
+        val sheetVisualSnap = sheetVisualStream.snapshot()
+        val frameAnchorSnap = frameAnchorStream.snapshot()
+        val coverOverlaySnap = coverOverlayStream.snapshot()
+        val coverPageSnap = coverPageStream.snapshot()
+        val contentBounceSnap = contentBounceStream.snapshot()
+        val overdragSnap = overdragStream.snapshot()
+        val dismissSnap = dismissStream.snapshot()
+        motion.put("sheetVisual", sheetVisualSnap.pairJson())
+        motion.put("frameAnchors", frameAnchorSnap.pairJson())
+        motion.put("anchors", jcopy(anchorRows))
+        motion.put("events", jcopy(eventRows))
+        motion.put("handoff", JSONObject().put("overlay", coverOverlaySnap.pairJson()).put("page", coverPageSnap.pairJson()))
+        motion.put("layers", jcopy(layerRows))
+        motion.put("backdrop", jcopy(backdropRows))
+        motion.put("backdropDelta", jcopy(backdropDeltaRows))
+        motion.put("contentBounce", contentBounceSnap.pairJson())
+        motion.put("overdrag", overdragSnap.pairJson())
+        motion.put("dismiss", dismissSnap.pairJson())
+        motion.put("press", jcopy(pressRows))
+        motion.put("truncated", sheetSnap.truncated || pageSnap.truncated || overscrollSnap.truncated || sheetVisualSnap.truncated)
         o.put("motion", motion)
         o
     }

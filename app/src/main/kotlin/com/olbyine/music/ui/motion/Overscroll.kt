@@ -10,7 +10,8 @@
  * Modified for Olbyine (2026-12-28):
  *   - package renamed to com.olbyine.music.ui.motion;
  *   - removed ColorOS haptics coupling (ColorOS haptics tick);
- *   - added debug-only MotionTelemetry sampling hooks.
+ *   - added debug-only MotionTelemetry sampling hooks;
+ *   - Modified for Olbyine (2026-12-28, R2-M2): LayeredOverscroll renders per-layer offsets via OverscrollField (OverscrollLayers.kt).
  *   Spring math, constants and behaviour are unchanged.
  */
 package com.olbyine.music.ui.motion
@@ -121,7 +122,10 @@ internal class SpringReturn(from: Float, speed: Float) {
     }
 }
 
-internal class IrisOverscrollEffect : OverscrollEffect {
+internal class IrisOverscrollEffect(private val field: OverscrollField? = null) : OverscrollEffect {
+    /** R2-M2: 有分层消费者（LayeredOverscroll）时节点不再整节点平移。 */
+    internal fun fieldLayered(): Boolean = field?.layered == true
+
     /** Offsets of the content in px; positive means the content has been pulled down / to the right. */
     var offsetX by mutableFloatStateOf(0f)
         private set
@@ -138,7 +142,10 @@ internal class IrisOverscrollEffect : OverscrollEffect {
     private var animation: Job? = null
 
     private var touching = false
-    private fun sample() = MotionTelemetry.overscroll(offsetX, offsetY, touching, density)
+    private fun sample() {
+        MotionTelemetry.overscroll(offsetX, offsetY, touching, density)
+        field?.update(this, offsetX, offsetY)
+    }
 
     override val isInProgress: Boolean
         get() = offsetX != 0f || offsetY != 0f || animation != null
@@ -337,6 +344,7 @@ internal class IrisOverscrollEffect : OverscrollEffect {
         lastEventNanos = 0L
         pullSpeed = 0.5f
         sample()
+        field?.update(this, 0f, 0f)
     }
 
     private companion object {
@@ -380,8 +388,10 @@ private class OverscrollNode(private val effect: IrisOverscrollEffect) :
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
             placeable.placeWithLayer(0, 0) {
-                translationX = effect.offsetX
-                translationY = effect.offsetY
+                if (!effect.fieldLayered()) {
+                    translationX = effect.offsetX
+                    translationY = effect.offsetY
+                }
             }
         }
     }

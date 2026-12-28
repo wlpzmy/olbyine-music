@@ -87,9 +87,11 @@ class PlayerTransitionTest {
 
     @Test
     fun fullContentAppearsAfterArtworkHasExpanded() {
-        assertEquals(0f, playerContentAlpha(.4f), 0f)
+        assertEquals(1f, playerContentAlpha(.06f), 0f)
+        assertEquals(0f, playerContentAlphaLegacy(.4f), 0f)
         assertTrue(playerArtworkRect(.4f, mini, full).width > full.width * .6f)
-        assertTrue(playerContentAlpha(.7f) > .5f)
+        assertTrue(playerContentAlphaLegacy(.7f) > .5f)
         assertEquals(1f, playerContentAlpha(1f), 0f)
+        assertEquals(1f, playerContentAlphaLegacy(1f), 0f)
     }
 }

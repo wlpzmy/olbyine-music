@@ -21,6 +21,11 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.layout.heightIn
+import com.olbyine.music.ui.motion.SilkTuning
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,9 +86,10 @@ internal object OlbyineMotion {
 @Composable
 internal fun LazyItemScope.itemMotion(): Modifier {
     val reduce = LocalReduceMotion.current
+    val transitioning = LocalPageTransitioning.current
     return Modifier.animateItem(
         fadeInSpec = OlbyineMotion.itemIn,
-        placementSpec = if (reduce) null else OlbyineMotion.placement,
+        placementSpec = if (reduce || transitioning) null else OlbyineMotion.placement,
         fadeOutSpec = OlbyineMotion.itemOut,
     )
 }
@@ -109,15 +115,32 @@ internal fun LazyGridItemScope.MotionItem(content: @Composable () -> Unit) {
 }
 
 private const val SHIMMER_MS = 1_300
+private const val SHIMMER_SETTLE_DELAY_MS = 180L
+internal const val SKELETON_ROW_MIN_DP = 66f
+
+/** S2：shimmer 是否运行（reduce / paused / 转场窗口 三者任一命中即停）。 */
+internal fun shimmerEnabled(reduce: Boolean, paused: Boolean, transitioning: Boolean): Boolean {
+    if (reduce || paused) return false
+    return !transitioning || SilkTuning.SHIMMER_DURING_TRANSITION
+}
 
 @Composable
 private fun shimmerPhase(): State<Float> {
     val phase = remember { mutableFloatStateOf(0f) }
     val paused = LocalMotionPaused.current
-    if (!LocalReduceMotion.current && !paused) {
+    val transition = LocalPageTransitionActive.current
+    val reduce = LocalReduceMotion.current
+    if (PAGE_TRANSITION_GATING_ENABLED && !reduce && !paused) {
         LaunchedEffect(Unit) {
-            while (true) {
-                withInfiniteAnimationFrameMillis { frame -> phase.floatValue = (frame % SHIMMER_MS) / SHIMMER_MS.toFloat() }
+            snapshotFlow { transition.value }.collectLatest { active ->
+                if (!shimmerEnabled(reduce, paused, active)) {
+                    phase.floatValue = 0f
+                    if (active) delay(SHIMMER_SETTLE_DELAY_MS)
+                }
+                while (shimmerEnabled(reduce, paused, transition.value)) {
+                    withInfiniteAnimationFrameMillis { frame -> phase.floatValue = (frame % SHIMMER_MS) / SHIMMER_MS.toFloat() }
+                }
+                phase.floatValue = 0f
             }
         }
     }
@@ -151,9 +174,13 @@ internal fun Modifier.skeleton(shape: Shape = RoundedCornerShape(8.dp), phase: S
 }
 
 @Composable
-internal fun SkeletonRow(avatar: Boolean = false, modifier: Modifier = Modifier) {
+internal fun SkeletonRow(avatar: Boolean = false, compact: Boolean = false, modifier: Modifier = Modifier) {
     val phase = shimmerPhase()
-    Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+    val minH = if (compact) 60.dp else 66.dp
+    Row(
+        modifier.fillMaxWidth().heightIn(min = minH).padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(Modifier.size(48.dp).skeleton(if (avatar) CircleShape else RoundedCornerShape(OlbyineTokens.Corner.thumb), phase))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -176,8 +203,8 @@ internal fun SkeletonCard(modifier: Modifier = Modifier) {
     }
 }
 
-internal fun LazyListScope.skeletonRows(count: Int = 8, avatar: Boolean = false, tag: String = "") {
-    items(count, key = { "skeleton-row$tag-$it" }) { MotionItem { SkeletonRow(avatar) } }
+internal fun LazyListScope.skeletonRows(count: Int = 8, avatar: Boolean = false, tag: String = "", compact: Boolean = false) {
+    items(count, key = { "skeleton-row$tag-$it" }) { MotionItem { SkeletonRow(avatar, compact) } }
 }
 
 internal fun LazyGridScope.skeletonCards(count: Int = 8) {

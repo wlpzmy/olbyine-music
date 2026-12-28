@@ -103,6 +103,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.data.NeteaseAlbumEntry
+import com.olbyine.music.ui.motion.ContentOverscrollScope
+import com.olbyine.music.ui.motion.LayeredOverscroll
+import com.olbyine.music.ui.motion.MotionTelemetry
+import com.olbyine.music.ui.motion.OVERSCROLL_WEIGHT_ACTIONS
+import com.olbyine.music.ui.motion.OVERSCROLL_WEIGHT_HEADER
+import com.olbyine.music.ui.motion.overscrollLayer
+import com.olbyine.music.ui.motion.pageCoverAnchor
+import com.olbyine.music.ui.motion.overscrollRowWeight
 import com.olbyine.music.data.NeteaseAlbumLayout
 import com.olbyine.music.data.NeteaseClient
 import com.olbyine.music.data.NeteaseCollectionKind
@@ -511,6 +519,8 @@ internal fun NeteaseCollectionScreen(
     val (loaded, retry) = rememberLoadStream(target.id, target.kind) { client.collectionStream(target) }
     val data = loaded.value
     val summary = data?.summary ?: target
+    val headerSummary = remember(target.id, target.kind) { target }
+    val showSearch = remember(target.id) { target.trackCount > 8 }
     val allSongs = data?.songs.orEmpty()
     var query by rememberSaveable(target.id) { mutableStateOf("") }
     var sortMode by rememberSaveable(target.id) { mutableStateOf(OnlinePlaylistSort.DEFAULT) }
@@ -559,6 +569,8 @@ internal fun NeteaseCollectionScreen(
         }
     }
     val resumeKey = collectionKey(summary.kind.name, summary.id)
+    val resumePoint = remember(target.id) { LocalCollectionResume.current?.invoke(resumeKey) }
+    val showResume = resumePoint != null && LocalResumeCollection.current != null && LocalActiveCollection.current != resumeKey
     val scopedPlay = LocalPlayNeteaseCollection.current
     val play: (Int, Boolean) -> Unit = { index, shuffle ->
         if (scopedPlay != null) scopedPlay(resumeKey, songs, index, shuffle, 0L) else onPlay(songs, index, shuffle)
@@ -584,17 +596,19 @@ internal fun NeteaseCollectionScreen(
     Box(Modifier.fillMaxSize()) {
     val songKeys = remember(songs) { stableSongKeys(songs.map { it.id }) }
     val slide = rememberSortSlide(listState, Triple(sortMode, sortDesc, songFilter), songKeys)
+    LayeredOverscroll {
+    ContentOverscrollScope("netease-collection") {
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current)) {
         item(key = "head") {
             Box(Modifier.fillMaxWidth().clipToBounds()) {
-                Box(Modifier.fillMaxWidth().height(340.dp).parallaxHeader(listState).fadeOutBottom(.45f)) {
+                Box(Modifier.fillMaxWidth().height(340.dp).parallaxHeader(listState).fadeOutBottom(.45f).overscrollLayer(OVERSCROLL_WEIGHT_HEADER).layoutAnchor("collection.cover").pageCoverAnchor("collection.cover")) {
                     UrlImage(
-                        summary.coverUrl?.let { "$it?param=200y200" },
-                        Modifier.fillMaxWidth().height(340.dp).blur(40.dp).background(colors.surfaceContainerHighest),
+                        headerSummary.coverUrl?.let { "$it?param=200y200" },
+                        Modifier.fillMaxWidth().height(340.dp).pageHeaderBlur(40.dp).background(colors.surfaceContainerHighest),
                     )
                     Box(Modifier.fillMaxWidth().height(340.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .30f), colors.background.copy(alpha = .55f), colors.background.copy(alpha = .72f)))))
                 }
-                Column(Modifier.statusBarsPadding().padding(horizontal = 10.dp)) {
+                Column(Modifier.statusBarsPadding().padding(horizontal = 10.dp).overscrollLayer(OVERSCROLL_WEIGHT_ACTIONS).layoutAnchor("collection.actions")) {
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 20.dp)
@@ -653,8 +667,8 @@ internal fun NeteaseCollectionScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                summary.name,
-                                Modifier.combinedClickable(
+                                headerSummary.name,
+                                Modifier.layoutAnchor("collection.title").combinedClickable(
                                     onClick = {},
                                     onLongClick = {
                                         clipboard.setText(AnnotatedString(summary.name))
@@ -666,7 +680,7 @@ internal fun NeteaseCollectionScreen(
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (summary.creator.isNotBlank()) {
+                            if (headerSummary.creator.isNotBlank()) {
                                 val byline: (() -> Unit)? = when {
                                     summary.kind == NeteaseCollectionKind.ALBUM && summary.artists.isNotEmpty() -> { {
                                         if (summary.artists.size > 1) artistChoices = summary.artists
@@ -677,41 +691,24 @@ internal fun NeteaseCollectionScreen(
                                     else -> null
                                 }
                                 Text(
-                                    summary.creator + if (byline != null) " ›" else "",
+                                    headerSummary.creator + " ›",
                                     Modifier.padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).then(if (byline != null) Modifier.clickable(onClickLabel = if (summary.kind == NeteaseCollectionKind.ALBUM) "选择作曲人" else null, onClick = byline) else Modifier),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onSurface.copy(alpha = .8f),
-                                    maxLines = if (summary.kind == NeteaseCollectionKind.ALBUM) Int.MAX_VALUE else 1,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Text(
                                 listOfNotNull(
-                                    (songs.size.takeIf { it > 0 } ?: summary.trackCount.takeIf { it > 0 })?.let { "$it 首" },
-                                    summary.playCount.takeIf { it > 0 }?.let { "播放 " + playCountLabel(it) },
-                                    summary.note.takeIf(String::isNotBlank),
+                                    headerSummary.trackCount.takeIf { it > 0 }?.let { "$it 首" },
+                                    headerSummary.playCount.takeIf { it > 0 }?.let { "播放 " + playCountLabel(it) },
+                                    headerSummary.note.takeIf(String::isNotBlank),
                                 ).joinToString(" · "),
                                 Modifier.padding(top = 4.dp),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.onSurfaceVariant,
                             )
                         }
-                    }
-                    val tags = data?.tags.orEmpty()
-                    if (tags.isNotEmpty()) {
-                        FlowRow(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            tags.forEach { Badge(it) }
-                        }
-                    }
-                    val description = data?.description.orEmpty()
-                    if (description.isNotBlank()) {
-                        Text(
-                            description,
-                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp).expandable().clip(RoundedCornerShape(10.dp)).clickable { expanded = !expanded },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = if (expanded) Int.MAX_VALUE else 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                     val actionTextMeasurer = rememberTextMeasurer()
                     val actionTextHeight = listOf("播放全部", "随机播放").maxOf {
@@ -777,19 +774,43 @@ internal fun NeteaseCollectionScreen(
                             }
                         },
                     )
-                    if (allSongs.size > 8) {
+                    if (showSearch && showSearchField(headerSummary.trackCount, allSongs.size, true)) {
                         OlbyineSearchField(query, { query = it }, if (summary.kind == NeteaseCollectionKind.ALBUM) "在专辑中搜索" else "在歌单中搜索",
-                            Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 6.dp))
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 6.dp).layoutAnchor("collection.search"))
                     }
-                    val resumePoint = LocalCollectionResume.current?.invoke(resumeKey)
-                    val resumeCollection = LocalResumeCollection.current
-                    if (resumePoint != null && resumeCollection != null && LocalActiveCollection.current != resumeKey) {
-                        CollectionResumeRow(resumePoint, Modifier.padding(top = 8.dp)) { resumeCollection(resumeKey, allSongs) }
+                    if (showResume) {
+                        val resumeCollection = LocalResumeCollection.current
+                        if (resumePoint != null && resumeCollection != null) {
+                            CollectionResumeRow(resumePoint, Modifier.padding(top = 8.dp)) { resumeCollection(resumeKey, allSongs) }
+                        }
                     }
                 }
             }
         }
-        if (data == null && loaded.loading) skeletonRows(10)
+        item(key = "meta") {
+            val data = data ?: return@item
+            val metaTags = data.tags.orEmpty()
+            val metaDescription = data.description.orEmpty()
+            val metaAlpha by androidx.compose.runtime.produceState(0f, data) { value = 1f }
+            Column(Modifier.padding(horizontal = 10.dp).graphicsLayer { alpha = metaAlpha }) {
+                if (metaTags.isNotEmpty()) {
+                    FlowRow(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        metaTags.forEach { Badge(it) }
+                    }
+                }
+                if (metaDescription.isNotBlank()) {
+                    Text(
+                        metaDescription,
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp).expandable().clip(RoundedCornerShape(10.dp)).clickable { expanded = !expanded },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = if (expanded) Int.MAX_VALUE else 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (data == null && loaded.loading) skeletonRows(10, compact = true)
         else if (data == null) item(key = "state") { LoadingOrError(false, loaded.error, retry, itemMotion()) }
         else if (songs.isEmpty() && query.isNotBlank()) item(key = "none") {
             Text("没有找到「$query」", itemMotion().fillMaxWidth().padding(24.dp), color = colors.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -803,16 +824,18 @@ internal fun NeteaseCollectionScreen(
             }) { _, entry ->
                 when (entry) {
                     is NeteaseAlbumEntry.Header -> AlbumSectionHeader(entry.title, itemMotion())
-                    is NeteaseAlbumEntry.Track -> songRow(itemMotion(), entry.index, entry.song, entry.number)
+                    is NeteaseAlbumEntry.Track -> songRow(itemMotion().overscrollLayer(overscrollRowWeight(entry.index), "collection.row${entry.index}"), entry.index, entry.song, entry.number)
                 }
             }
         } else {
-            itemsIndexed(songs, key = { index, _ -> songKeys[index] }) { index, song -> songRow(itemMotion().sortSlide(slide, songKeys[index]), index, song, null) }
+            itemsIndexed(songs, key = { index, _ -> songKeys[index] }) { index, song -> songRow(itemMotion().sortSlide(slide, songKeys[index]).overscrollLayer(overscrollRowWeight(index), "collection.row$index").then(if (index == 0) Modifier.layoutAnchor("collection.row0") else Modifier), index, song, null) }
         }
         if (data != null && !data.complete) item(key = "more") {
             Box(itemMotion().fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() }
         }
         item(key = "bottom") { Spacer(Modifier.navigationBarsPadding()) }
+    }
+    }
     }
     androidx.compose.animation.AnimatedVisibility(
         visible = selecting,
@@ -1038,3 +1061,5 @@ internal fun filterSongs(songs: List<NeteaseSong>, query: String): List<NeteaseS
             song.artists.any { it.contains(q, ignoreCase = true) }
     }
 }
+
+private const val COLLECTION_ROW_ANIM_MS = 300

@@ -4,6 +4,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import com.olbyine.music.ui.motion.MotionTelemetry
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -75,11 +76,13 @@ internal class BackdropSource {
     internal var placement by mutableIntStateOf(0)
     internal var records: Int = 0
         private set
+    internal var debugTag: String = ""
 
     /** P0-3 录制闸门：enabled 为假时本次不录（records 不增长），直接透传画内容。 */
     internal fun gate(enabled: Boolean): Boolean {
         if (!enabled) return false
         records++
+        if (records == 1 || records % 30 == 0) MotionTelemetry.backdrop(debugTag, records)
         return true
     }
 }
@@ -101,8 +104,9 @@ internal fun Modifier.hiddenBackdropSource(source: BackdropSource): Modifier = t
         source.layer?.record { this@drawWithContent.drawContent() }
     }
 
-internal fun Modifier.backdropSource(source: BackdropSource, enabled: () -> Boolean = DefaultBackdropEnabled): Modifier = this
+internal fun Modifier.backdropSource(source: BackdropSource, enabled: () -> Boolean = DefaultBackdropEnabled, tag: String = ""): Modifier = this
     .onGloballyPositioned {
+        source.debugTag = tag
         source.coordinates = it
         source.placement++
     }
@@ -148,6 +152,7 @@ internal class GlassDynamics(
     val lensProgress: (() -> Float)? = null,
     val cornerRadius: (() -> Float)? = null,
     val materialize: (() -> Float)? = null,
+    val bypass: (() -> Boolean)? = null,
 )
 
 internal fun Modifier.glass(
@@ -200,6 +205,10 @@ internal fun Modifier.glass(
         }
         .drawWithContent {
             placement
+            if (dynamics?.bypass?.invoke() == true) {
+                drawRect(style.fallback)
+                return@drawWithContent
+            }
             GlassMotion.frame
             GlassMotion.readDrivers()
             source?.placement

@@ -6313,11 +6313,26 @@ private fun buildFileTagFieldRows(
         openNeteaseCollection(playlist, cached)
     }
 
+    private val neteasePrefetchPolicy = com.olbyine.music.ui.motion.PrefetchPolicy()
+
+    /** M2（规划A）：按下歌单卡即预热 500 封面 + 记策略槽（15s 过期、最多 2 条）。 */
+    fun prefetchNeteaseCollection(playlist: com.olbyine.music.data.NeteasePlaylistSummary) {
+        if (!com.olbyine.music.ui.motion.SilkTuning.PREFETCH_ON_PRESS) return
+        val key = "ncm-${playlist.kind.name}-${playlist.id}"
+        if (!neteasePrefetchPolicy.shouldStart(key)) return
+        neteasePrefetchPolicy.mark(key)
+        val url = playlist.coverUrl?.let { "$it?param=500y500" }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.olbyine.music.ui.prefetchUrlImage(url, 500) }
+        }
+    }
+
     fun openNeteaseCollection(
         playlist: com.olbyine.music.data.NeteasePlaylistSummary,
         cached: Boolean = false,
     ) {
-        _netease.value = _netease.value.copy(openPlaylist = playlist, songs = emptyList(), songsLoading = true, songsPartial = false, message = null, localMatches = emptyMap())
+        val warm = emptyList<com.olbyine.music.data.NeteaseSong>()
+        _netease.value = _netease.value.copy(openPlaylist = playlist, songs = warm, songsLoading = true, songsPartial = false, message = null, localMatches = emptyMap())
         neteaseJob?.cancel()
         neteaseJob = viewModelScope.launch {
             neteasePlaylistPage(playlist, cached).collect { page ->

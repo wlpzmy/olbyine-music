@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -35,7 +38,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
+import com.olbyine.music.ui.motion.CoverAnchorState
 import com.olbyine.music.ui.motion.MotionTelemetry
+import com.olbyine.music.ui.motion.SharedCoverOverlay
+import com.olbyine.music.ui.motion.SilkTuning
+import com.olbyine.music.ui.motion.visualEnvelope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -87,6 +94,7 @@ internal class PageEntry<T>(
     val origin: Offset?,
     val rect: androidx.compose.ui.geometry.Rect? = null,
     opened: Boolean = false,
+    val coverUrl: String? = null,
 ) {
     val id = nextPageId++
     val progress = Animatable(if (opened) 1f else 0f)
@@ -107,10 +115,10 @@ internal class PageStackState<T : Any> {
         entries += PageEntry(route, origin?.takeIf { it.isSpecified })
     }
 
-    fun pushFromTouch(route: T) {
+    fun pushFromTouch(route: T, coverUrl: String? = null) {
         if (top == route) return
         val rect = AppTouchOrigin.recentBounds()
-        entries += PageEntry(route, AppTouchOrigin.last.takeIf { it.isSpecified }, rect)
+        entries += PageEntry(route, AppTouchOrigin.last.takeIf { it.isSpecified }, rect, coverUrl = coverUrl)
     }
 
     /** 页面重新进入组合时，把原本就开着的子页面直接放回去：已经是打开状态，不再从卡片放大播一遍打开动画。 */
@@ -159,11 +167,18 @@ internal fun <T : Any> PageStack(
         }
         fun pivotAbove(index: Int, density: Float): Offset? =
             entries.getOrNull(index + 1)?.let { revealRect(it, density) }?.translate(-position.x, -position.y)?.center
+        val baseTransition = remember { derivedStateOf { state.entries.any { it.leaving || it.progress.value < 0.999f } } }
+        val baseLayerT = remember { LayerTransform() }
+        val baseMaskT = remember { LayerTransform() }
         if (base != null) {
+            CompositionLocalProvider(
+                LocalPageTransitionActive provides baseTransition,
+                LocalPageTransitioning provides baseTransition.value,
+            ) {
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer {
-                        val t = LayerTransform()
+                        val t = baseLayerT.reset()
                         if (!reduceMotion) sinkBack(t, coverAbove(-1), pivotAbove(-1, density), w, h)
                         place(t)
                     },
@@ -172,7 +187,7 @@ internal fun <T : Any> PageStack(
             Box(
                 Modifier.matchParentSize()
                     .graphicsLayer {
-                        val t = LayerTransform()
+                        val t = baseMaskT.reset()
                         if (!reduceMotion) sinkBack(t, coverAbove(-1), pivotAbove(-1, density), w, h)
                         place(t)
                     }
@@ -181,6 +196,7 @@ internal fun <T : Any> PageStack(
                         if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
                     },
             )
+            }
         } else {
             Box(
                 Modifier.fillMaxSize().drawBehind {
@@ -191,15 +207,23 @@ internal fun <T : Any> PageStack(
         }
         entries.forEachIndexed { index, entry ->
             key(entry.id) {
+                val entryTransition = remember { derivedStateOf { entry.leaving || entry.progress.value < 0.999f } }
+                val contentT = remember { LayerTransform() }
+                val contentReveal = remember(entry.id) { RevealShape() }
+                val maskT = remember { LayerTransform() }
+                val maskReveal = remember(entry.id) { RevealShape() }
+                val coverAnchors = remember { CoverAnchorState() }
                 LaunchedEffect(entry.leaving) {
                     if (entry.leaving) {
                         entry.progress.animateTo(0f, if (reduceMotion) tween(150) else pagePopSpec())
                         state.remove(entry)
                     } else {
+                        withFrameNanos { }
                         entry.progress.animateTo(1f, if (reduceMotion) tween(150) else pagePushSpec())
                     }
                 }
                 val buried = index < entries.size - 2 && !entry.leaving
+                CompositionLocalProvider(LocalPageTransitionActive provides entryTransition) {
                 Box(
                     Modifier.fillMaxSize()
                         .graphicsLayer {
@@ -208,7 +232,7 @@ internal fun <T : Any> PageStack(
                                 alpha = 0f
                                 return@graphicsLayer
                             }
-                            val t = pageTransform(entry, w, h, position, reduceMotion)
+                            val t = pageTransform(entry, w, h, position, reduceMotion, contentT.reset(), contentReveal)
                             if (!reduceMotion) sinkBack(t, coverAbove(index), pivotAbove(index, density), w, h)
                             place(t)
                         },
@@ -221,7 +245,7 @@ internal fun <T : Any> PageStack(
                                 alpha = 0f
                                 return@graphicsLayer
                             }
-                            val t = pageTransform(entry, w, h, position, reduceMotion)
+                            val t = pageTransform(entry, w, h, position, reduceMotion, maskT.reset(), maskReveal)
                             if (!reduceMotion) sinkBack(t, coverAbove(index), pivotAbove(index, density), w, h)
                             place(t)
                         }
@@ -230,6 +254,15 @@ internal fun <T : Any> PageStack(
                             if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
                         },
                 )
+                if (PAGE_TRANSITION_MODE == "WINDOW" && entry.coverUrl != null) {
+                    SharedCoverOverlay(
+                        state = coverAnchors,
+                        progress = entry.progress.value,
+                        preferHeader = entry.leaving,
+                        cornerPx = 0f,
+                    ) {}
+                }
+                }
             }
         }
     }
@@ -256,6 +289,14 @@ private class LayerTransform(var scale: Float = 1f, var x: Float = 0f, var y: Fl
         y = py + (y - py) * k
         scale *= k
     }
+
+    /** M4：对象复用，每帧归位。 */
+    fun reset(): LayerTransform {
+        scale = 1f
+        x = 0f
+        y = 0f
+        return this
+    }
 }
 
 private fun GraphicsLayerScope.place(t: LayerTransform) {
@@ -275,9 +316,12 @@ private fun <T> GraphicsLayerScope.pageTransform(
     h: Float,
     position: Offset,
     reduceMotion: Boolean,
+    t: LayerTransform,
+    reveal: RevealShape?,
 ): LayerTransform {
-    val p = entry.progress.value.coerceIn(0f, 1f)
-    val t = LayerTransform()
+    val rawP = entry.progress.value
+    val p = motionVisualProgress(rawP)
+    t.reset()
     if (reduceMotion) {
         alpha = p
         return t
@@ -325,17 +369,37 @@ private fun <T> GraphicsLayerScope.pageTransform(
             t.scaleAbout(1f - .1f * pull, centre.x, centre.y)
             t.x += towardEdge * w * .04f * pull
         }
+        if (card != null && SilkTuning.PAGE_TRANSITION_MODE == "WINDOW") {
+            // M1：窗口裁剪一体转场——内容保持终位（scale 1 / translation 0），仅裁剪窗口从卡片扩到全屏
+            val wp = if (SilkTuning.VISUAL_ENVELOPE) visualEnvelope(entry.progress.value, 0.0f, 0.95f) else entry.progress.value.coerceIn(0f, 1f)
+            val l = card.left * (1f - wp)
+            val top = card.top * (1f - wp)
+            val r = card.right + (w - card.right) * wp
+            val b = card.bottom + (h - card.bottom) * wp
+            scaleX = 1f
+            translationX = 0f
+            t.scale = 1f
+            t.x = 0f
+            t.y = 0f
+            reveal?.update(l, top, r, b, (12f * density) * (1f - wp))
+            shape = reveal
+            clip = p < .999f || pull > 0f
+            alpha = pageRevealAlpha(p)
+            return t
+        }
         val screenRadius = startRadius * (1f - p) + 28f * density * pull
-        shape = RevealShape(window.left, window.top, window.right, window.bottom, screenRadius / t.scale)
+        reveal?.update(window.left, window.top, window.right, window.bottom, screenRadius / t.scale)
+        shape = reveal
         clip = p < .999f || pull > 0f
-        alpha = ((p - .04f) / .30f).coerceIn(0f, 1f)
+        alpha = pageRevealAlpha(p)
         return t
     }
     t.x = (1f - p) * w
     if (g > 0f) {
         t.scaleAbout(1f - .1f * g, t.x + w / 2f, h / 2f)
         t.x += towardEdge * w * .05f * g
-        shape = RoundedCornerShape((30f * g).dp)
+        reveal?.update(0f, 0f, w, h, 30f * g)
+        shape = reveal ?: RoundedCornerShape((30f * g).dp)
         clip = true
     }
     return t
@@ -351,7 +415,25 @@ private fun sinkBack(t: LayerTransform, cover: Float, pivot: Offset?, w: Float, 
     }
 }
 
-private class RevealShape(val l: Float, val t: Float, val r: Float, val b: Float, val radius: Float) : androidx.compose.ui.graphics.Shape {
+private class RevealShape : androidx.compose.ui.graphics.Shape {
+    var l: Float = 0f
+    var t: Float = 0f
+    var r: Float = 0f
+    var b: Float = 0f
+    var radius: Float = 0f
+
+    fun update(l: Float, t: Float, r: Float, b: Float, radius: Float) {
+        this.l = l
+        this.t = t
+        this.r = r
+        this.b = b
+        this.radius = radius
+    }
+
+    fun reset() {
+        l = 0f; t = 0f; r = 0f; b = 0f; radius = 0f
+    }
+
     override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density) =
         androidx.compose.ui.graphics.Outline.Rounded(androidx.compose.ui.geometry.RoundRect(l, t, r.coerceAtLeast(l + 1f), b.coerceAtLeast(t + 1f), androidx.compose.ui.geometry.CornerRadius(radius)))
 }

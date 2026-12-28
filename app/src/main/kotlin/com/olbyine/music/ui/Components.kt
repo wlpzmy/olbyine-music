@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.togetherWith
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.onPlaced
@@ -29,6 +30,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.olbyine.music.ui.motion.SilkTuning
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -793,20 +795,29 @@ internal val LocalPageBackdrop = staticCompositionLocalOf { false }
  * 头图向下渐隐成透明：和下面的列表（纯色底或毛玻璃背景）自然衔接，不留一条硬边。
  * from 之前完全不透明，之后逐渐透明到底部。
  */
-internal fun Modifier.fadeOutBottom(from: Float = .5f): Modifier = this
-    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        drawRect(
-            androidx.compose.ui.graphics.Brush.verticalGradient(
-                0f to Color.Black,
-                from to Color.Black,
-                from + (1f - from) * .55f to Color.Black.copy(alpha = .45f),
-                1f to Color.Transparent,
-            ),
-            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
-        )
-    }
+@Composable
+internal fun Modifier.fadeOutBottom(from: Float = .5f): Modifier {
+    val transition = LocalPageTransitionActive.current
+    return this
+        .graphicsLayer {
+            compositingStrategy = if (transition.value) androidx.compose.ui.graphics.CompositingStrategy.Auto
+            else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+        }
+        .drawWithContent {
+            drawContent()
+            if (!transition.value || SilkTuning.OFFSCREEN_FADE_DURING_TRANSITION) {
+                drawRect(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        0f to Color.Black,
+                        from to Color.Black,
+                        from + (1f - from) * .55f to Color.Black.copy(alpha = .45f),
+                        1f to Color.Transparent,
+                    ),
+                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                )
+            }
+        }
+}
 
 /** 只含壁纸 / 封面背景 / 主题动画背景的那一层（开了背景时才有）。 */
 internal val LocalPageWallpaper = staticCompositionLocalOf<BackdropSource?> { null }
@@ -818,7 +829,9 @@ internal val LocalPageWallpaper = staticCompositionLocalOf<BackdropSource?> { nu
 @Composable
 internal fun Modifier.pageSurface(): Modifier {
     val colors = MaterialTheme.colorScheme
+    val transition = LocalPageTransitionActive.current
     val wallpaper = LocalPageWallpaper.current ?: return this.background(colors.background)
+    if (SilkTuning.GLASS_DURING_TRANSITION && transition.value) return this.background(colors.background)
     val dark = colors.background.luminance() < .5f
     val style = remember(colors.background, dark) {
         GlassStyle(
@@ -829,7 +842,31 @@ internal fun Modifier.pageSurface(): Modifier {
             fallback = colors.background,
         )
     }
-    return this.glass(wallpaper, style)
+    return this.glass(wallpaper, style, dynamics = GlassDynamics(bypass = { transition.value }))
+}
+
+/** S2：头图模糊降级——转场窗口内跳过 RenderEffect（落定期恢复）。 */
+@Composable
+internal fun Modifier.transitionBlur(radius: Dp): Modifier {
+    val transition = LocalPageTransitionActive.current
+    return if (android.os.Build.VERSION.SDK_INT < 31 || (transition.value && !SilkTuning.BLUR_DURING_TRANSITION)) this
+    else this.graphicsLayer {
+        val px = radius.toPx()
+        renderEffect = androidx.compose.ui.graphics.BlurEffect(px, px, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+    }
+}
+
+/** S2：列表页头图专用模糊（带转场降级；替代裸 .blur(40.dp)）。 */
+@Composable
+internal fun Modifier.pageHeaderBlur(radius: Dp = 40.dp): Modifier =
+    if (SilkTuning.BLUR_DURING_TRANSITION) this.blur(radius)
+    else transitionBlur(radius)
+
+/** M2：按下预热标题封面（500 小图读缓存；失败静默）。 */
+internal suspend fun prefetchUrlImage(url: String?, edge: Int = 500) {
+    if (url.isNullOrBlank()) return
+    if (coverCache.get(url to edge) != null) return
+    loadUrlImage(url, edge)
 }
 
 @Composable
