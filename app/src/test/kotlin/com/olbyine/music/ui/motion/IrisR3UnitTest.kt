@@ -4,6 +4,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import com.olbyine.music.ui.artworkMicroBounceScale
 import com.olbyine.music.ui.playerContentAlpha
+import com.olbyine.music.ui.playerArtworkRect
+import com.olbyine.music.ui.playerBackdropAlpha
+import com.olbyine.music.ui.playerMiniSurfaceAlpha
+import com.olbyine.music.ui.fullCoverFeatherStops
+import com.olbyine.music.ui.fullCoverTopFeatherFraction
+import com.olbyine.music.ui.fullCoverFadeStart
 import com.olbyine.music.ui.playerContentOffsetY
 import com.olbyine.music.ui.playerArtworkHandoff
 import com.olbyine.music.ui.playerPanelRect
@@ -367,5 +373,62 @@ class IrisR3UnitTest {
         }
         assertEquals(target, flight(SHEET_HANDOFF_START))
         assertEquals(target, flight(1f))
+    }
+
+    @Test fun u22_playerArtworkAndCardFollowSameLinearProgress() {
+        // R3-FIX6：旧版 size=p²/center=p³/bottom=p^2.75 让封面滞后于卡片；现在封面四边与卡片同 p 线性推进。
+        val miniCard = Rect(24f, 1040f, 556f, 1180f)
+        val miniArt = Rect(48f, 1080f, 140f, 1172f)
+        val fullArt = Rect(0f, 210f, 580f, 790f)
+        for (i in 0..20) {
+            val p = i / 20f
+            val card = playerPanelRect(p, miniCard, 580f, 1280f)
+            val art = playerArtworkRect(p, miniArt, fullArt)
+            assertEquals(24f + (0f - 24f) * p, card.left, 1e-3f)
+            assertEquals(miniCard.top * (1f - p), card.top, 1e-3f)
+            assertEquals(miniArt.left + (fullArt.left - miniArt.left) * p, art.left, 1e-3f)
+            assertEquals(miniArt.top + (fullArt.top - miniArt.top) * p, art.top, 1e-3f)
+            assertEquals(miniArt.width + (fullArt.width - miniArt.width) * p, art.width, 1e-3f)
+            assertEquals(miniArt.height + (fullArt.height - miniArt.height) * p, art.height, 1e-3f)
+            // 飞行封面顶边的推进比例 == 卡片顶边的推进比例（同一进度驱动）
+            assertEquals(p, (art.top - miniArt.top) / (fullArt.top - miniArt.top), 1e-4f)
+            assertEquals(p, 1f - card.top / miniCard.top, 1e-4f)
+        }
+        assertEquals(miniArt, playerArtworkRect(0f, miniArt, fullArt))
+        assertEquals(fullArt, playerArtworkRect(1f, miniArt, fullArt))
+    }
+
+    @Test fun u23_coverFeatherExistsFromFirstFrameAndMatchesPage() {
+        // R3-FIX6：全屏封面羽化 stops 从第一帧起就可用；上缘淡出、底部渐变到透明，中段保持不透明。
+        val top = fullCoverTopFeatherFraction(44f, 580f)
+        val bottom = fullCoverFadeStart(116f, 580f)
+        assertTrue(top > .05f && top < .09f)
+        assertEquals(.8f, bottom, 1e-4f)
+        val stops = fullCoverFeatherStops(top, bottom)
+        assertTrue(stops.size >= 20)
+        assertEquals(0f, stops.first().first, 1e-5f)
+        assertEquals(0f, stops.first().second.alpha, 1e-4f)
+        assertEquals(1f, stops.last().first, 1e-5f)
+        assertEquals(0f, stops.last().second.alpha, 1e-4f)
+        val mid = stops.minBy { abs(it.first - .5f) }
+        assertTrue(mid.second.alpha > .99f)
+        // 非全屏播放页（bottomStart=1）不带羽化，保持原样
+        val plain = fullCoverFeatherStops(0f, 1f)
+        assertEquals(1, plain.size)
+        assertEquals(1f, plain[0].second.alpha, 0f)
+        assertEquals(0f, fullCoverTopFeatherFraction(0f, 580f), 0f)
+        assertEquals(.45f, fullCoverFadeStart(null, 580f), 0f)
+    }
+
+    @Test fun u24_playerSurfaceHandoffHasNoWhiteGapFrame() {
+        // R3-FIX6：p=0 迷你玻璃表面显示、整页底色隐藏；p>0 立刻底色不透明、迷你表面隐藏，杜绝白边漏出。
+        assertEquals(1f, playerMiniSurfaceAlpha(0f), 0f)
+        assertEquals(0f, playerBackdropAlpha(0f), 0f)
+        for (p in listOf(.0001f, .01f, .055f, .5f, 1f)) {
+            assertEquals(0f, playerMiniSurfaceAlpha(p), 0f)
+            assertEquals(1f, playerBackdropAlpha(p), 0f)
+        }
+        assertEquals(1f, playerMiniSurfaceAlpha(-.2f), 0f)
+        assertEquals(1f, playerBackdropAlpha(1.5f), 0f)
     }
 }

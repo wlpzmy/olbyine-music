@@ -40,4 +40,21 @@ class PageStackSpringTest {
         assertEquals(.35f, PAGE_POP_RESPONSE, 0f)
         assertEquals(.31f, PAGE_GESTURE_RESPONSE, 0f)
     }
+
+    @Test
+    fun heroCardSpecsAreSlowerButStillCriticallyDamped() {
+        // R3-FIX6：歌单 Hero 卡片展开/收回逻辑不变，弹簧响应放慢，封面飞行看得清。
+        val push = pageHeroPushSpec()
+        val pop = pageHeroPopSpec()
+        assertEquals(1f, push.dampingRatio, 0f)
+        assertEquals(1f, pop.dampingRatio, 0f)
+        assertEquals(0.0002f, push.visibilityThreshold ?: Float.NaN, 0f)
+        assertEquals(0.0002f, pop.visibilityThreshold ?: Float.NaN, 0f)
+        assertEquals(.46f, PAGE_HERO_PUSH_RESPONSE, 0f)
+        assertEquals(.44f, PAGE_HERO_POP_RESPONSE, 0f)
+        assertTrue("hero push stiffness actual=${push.stiffness}", push.stiffness in 185.5f..187.5f)
+        assertTrue("hero pop stiffness actual=${pop.stiffness}", pop.stiffness in 203.0f..205.0f)
+        assertTrue(PAGE_HERO_PUSH_RESPONSE > PAGE_PUSH_RESPONSE)
+        assertTrue(PAGE_HERO_POP_RESPONSE > PAGE_POP_RESPONSE)
+    }
 }

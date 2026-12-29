@@ -86,6 +86,9 @@ private var nextPageId = 0L
 internal const val PAGE_PUSH_RESPONSE = .28f      // k = (2π/.28)² = 503.55
 internal const val PAGE_POP_RESPONSE = .35f       // k = 322.27
 internal const val PAGE_GESTURE_RESPONSE = .31f   // k = 410.81
+/** R3-FIX6：歌单 Hero 卡片展开/收回逻辑不变，只把弹簧放慢到可看清封面飞行。 */
+internal const val PAGE_HERO_PUSH_RESPONSE = .46f
+internal const val PAGE_HERO_POP_RESPONSE = .44f
 internal const val PAGE_SPRING_DAMPING = 1f       // 临界阻尼：大面零过冲
 internal const val PAGE_SPRING_VISIBILITY = 0.0002f
 
@@ -93,6 +96,10 @@ internal fun pagePushSpec(): SpringSpec<Float> =
     appleSpring(PAGE_PUSH_RESPONSE, PAGE_SPRING_DAMPING, PAGE_SPRING_VISIBILITY)
 internal fun pagePopSpec(): SpringSpec<Float> =
     appleSpring(PAGE_POP_RESPONSE, PAGE_SPRING_DAMPING, PAGE_SPRING_VISIBILITY)
+internal fun pageHeroPushSpec(): SpringSpec<Float> =
+    appleSpring(PAGE_HERO_PUSH_RESPONSE, PAGE_SPRING_DAMPING, PAGE_SPRING_VISIBILITY)
+internal fun pageHeroPopSpec(): SpringSpec<Float> =
+    appleSpring(PAGE_HERO_POP_RESPONSE, PAGE_SPRING_DAMPING, PAGE_SPRING_VISIBILITY)
 internal fun pageGestureCancelSpec(): SpringSpec<Float> =
     appleSpring(PAGE_GESTURE_RESPONSE, PAGE_SPRING_DAMPING, PAGE_SPRING_VISIBILITY)
 
@@ -240,11 +247,13 @@ internal fun <T : Any> PageStack(
                 val coverAnchors = remember { CoverAnchorState() }
                 LaunchedEffect(entry.leaving) {
                     if (entry.leaving) {
-                        entry.progress.animateTo(0f, if (reduceMotion) tween(150) else pagePopSpec())
+                        val spec = if (entry.heroSpec != null) pageHeroPopSpec() else pagePopSpec()
+                        entry.progress.animateTo(0f, if (reduceMotion) tween(150) else spec)
                         state.remove(entry)
                     } else {
                         withFrameNanos { }
-                        entry.progress.animateTo(1f, if (reduceMotion) tween(150) else pagePushSpec())
+                        val spec = if (entry.heroSpec != null) pageHeroPushSpec() else pagePushSpec()
+                        entry.progress.animateTo(1f, if (reduceMotion) tween(150) else spec)
                     }
                 }
                 val buried = index < entries.size - 2 && !entry.leaving

@@ -14,27 +14,27 @@ import com.olbyine.music.ui.motion.PLAYER_ARTWORK_HANDOFF_SPAN
 import com.olbyine.music.ui.motion.PLAYER_ARTWORK_HANDOFF_START
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_COEFF
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_LIMIT_DP
+import com.olbyine.music.ui.motion.lerpRect
 import com.olbyine.music.ui.motion.smoothstep
 import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.pow
 import kotlin.math.sin
 
-/** Unchanged R1/R2 artwork geometry: size p^2, center p^3, bottom p^2.75. */
-internal fun playerArtworkRect(progress: Float, mini: Rect, full: Rect): Rect {
-    val p = progress.coerceIn(0f, 1f)
-    if (p == 0f) return mini
-    if (p == 1f) return full
-    val remaining = 1f - p
-    val sizeProgress = 1f - remaining * remaining
-    val centerProgress = 1f - remaining * remaining * remaining
-    val bottomProgress = p.pow(2.75f)
-    val width = mini.width + (full.width - mini.width) * sizeProgress
-    val height = mini.height + (full.height - mini.height) * sizeProgress
-    val centerX = mini.center.x + (full.center.x - mini.center.x) * centerProgress
-    val bottom = mini.bottom + (full.bottom - mini.bottom) * bottomProgress
-    return Rect(centerX - width / 2f, bottom - height, centerX + width / 2f, bottom)
-}
+/**
+ * R3-FIX6：飞行封面与播放卡片（playerPanelRect）共用同一进度 p 与同一组四边线性插值。
+ * 旧版 size=p^2 / center=p^3 / bottom=p^2.75 让封面明显滞后于卡片边缘，视觉上像两个独立图层；
+ * 改为四边同 p 线性后，封面边缘与卡片边缘始终同一比例推进，末段与页头/页面封面同矩形交接。
+ */
+internal fun playerArtworkRect(progress: Float, mini: Rect, full: Rect): Rect =
+    lerpRect(mini, full, progress.coerceIn(0f, 1f))
+
+/** R3-FIX6：p=0 只显示迷你玻璃表面；p>0 立即显示整页底色，避免旧 .06 门槛漏出白底卡片边。 */
+internal fun playerBackdropAlpha(progress: Float): Float =
+    if (progress.coerceIn(0f, 1f) <= 0f) 0f else 1f
+
+/** R3-FIX6：与 playerBackdropAlpha 严格互补的迷你表面透明度；转场期间不再绘制固定尺寸白底。 */
+internal fun playerMiniSurfaceAlpha(progress: Float): Float =
+    if (progress.coerceIn(0f, 1f) <= 0f) 1f else 0f
 
 internal const val SHEET_CLOSE_THRESHOLD = 0.5f
 internal fun sheetReleaseClose(value: Float): Boolean = value < SHEET_CLOSE_THRESHOLD

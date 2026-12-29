@@ -2352,18 +2352,10 @@ private fun FullCoverPlayerBody(
 
 private val FULL_COVER_BLUR = 28.dp
 
-/** 封面边缘渐隐用的平滑曲线（smootherstep，位置 0..1 → 0..1）：起点和终点的变化率都是 0，看不出从哪开始、到哪结束。 */
-private val FULL_COVER_SMOOTH_CURVE = (0..10).map { i ->
-    val t = i / 10f
-    t to t * t * t * (t * (t * 6f - 15f) + 10f)
-}
+
 
 /** 渐进模糊的曲线，约为 t^1.6，比颜色稍早一点糊起来，让颜色盖上去时边缘已经是软的。 */
 private val FULL_COVER_BLUR_CURVE = listOf(0f to 0f, .2f to .08f, .4f to .23f, .6f to .44f, .8f to .7f, 1f to 1f)
-
-/** 封面底部渐变（以及渐进模糊）开始的位置，占封面高度的比例。 */
-private fun fullCoverFadeStart(fadePx: Float?, height: Float): Float =
-    fadePx?.let { (1f - it / height).coerceIn(.4f, .97f) } ?: .45f
 
 /** 铺满宽度的封面：上缘压暗保证顶栏可读，下缘渐隐到透明，播放时画面轻微推近（保留原播放器“呼吸”的感觉）。 */
 @Composable
@@ -2386,6 +2378,22 @@ private fun FullBleedArtwork(
     onLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
     val reduce = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val coverHeightPx = with(density) { height.toPx() }.coerceAtLeast(1f)
+    val topFadePx = with(density) { topFade.toPx() }
+    val bottomFadePx = bottomFade?.let { with(density) { it.toPx() } }
+    val featherTop = if (top > 0.dp) fullCoverTopFeatherFraction(topFadePx, coverHeightPx) else 0f
+    val featherBottomStart = fullCoverFadeStart(bottomFadePx, coverHeightPx)
+    androidx.compose.runtime.SideEffect {
+        shared.featherTop = featherTop
+        shared.featherBottomStart = featherBottomStart
+    }
+    androidx.compose.runtime.DisposableEffect(shared) {
+        onDispose {
+            shared.featherTop = 0f
+            shared.featherBottomStart = 1f
+        }
+    }
     val fixedScale = remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
     shared.scale = fixedScale
     // 全屏封面不做播放时的推近缩放：推近会把封面边缘裁掉
@@ -2412,16 +2420,9 @@ private fun FullBleedArtwork(
             .drawWithContent {
                 drawContent()
                 // 封面上下边缘用平滑曲线渐隐成透明，露出后面的模糊背景（没有模糊背景时就是底色）
-                val fadeStart = fullCoverFadeStart(bottomFade?.toPx(), size.height)
-                val fadeSpan = 1f - fadeStart
-                val topEdge = if (top > 0.dp) (topFade.toPx() / size.height).coerceAtMost(.35f) else 0f
-                val stops = buildList {
-                    if (topEdge > 0f) FULL_COVER_SMOOTH_CURVE.forEach { (t, a) -> add(topEdge * t to Color.Black.copy(alpha = a)) }
-                    else add(0f to Color.Black)
-                    FULL_COVER_SMOOTH_CURVE.forEach { (t, a) -> add(fadeStart + fadeSpan * t to Color.Black.copy(alpha = 1f - a)) }
-                }
+                val stops = fullCoverFeatherStops(featherTop, featherBottomStart)
                 drawRect(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(*stops.toTypedArray()),
+                    androidx.compose.ui.graphics.Brush.verticalGradient(*stops),
                     blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
                 )
                 if (top <= 0.dp) {
@@ -2489,7 +2490,7 @@ private fun FullBleedArtwork(
                         .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                         .drawWithContent {
                             drawContent()
-                            val start = fullCoverFadeStart(bottomFade?.toPx(), size.height)
+                            val start = featherBottomStart
                             drawRect(
                                 androidx.compose.ui.graphics.Brush.verticalGradient(
                                     0f to Color.Transparent,

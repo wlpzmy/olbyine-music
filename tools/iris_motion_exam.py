@@ -84,10 +84,11 @@ def static_checks():
         and "prefetchUrlImage(url, 256)" in vm,
         "R3-FIX3：歌单骨架延迟 420ms 淡入；封面统一 500y500/256 缓存键并记录/预取网易云卡片起点")
     add("F-10", "fun playerMiniChromeAlpha(" in pt and "alpha = playerMiniChromeAlpha(pv)" not in ps
-        and "alpha = playerMiniChromeAlpha(p)" in ps and "SHEET_BG_ALPHA_GATE" in ps
+        and "alpha = playerMiniChromeAlpha(p)" in ps
+        and "alpha = playerBackdropAlpha(sheet.value)" in ps and "alpha = playerMiniSurfaceAlpha(pv)" in ps
         and "SHEET_MINI_FADE_START = 0.02f" in toks and "SHEET_MINI_FADE_SPAN = 0.14f" in toks
         and "SHEET_BG_ALPHA_GATE = 0.06f" in toks,
-        "R3-FIX3：只淡出迷你条 miniRow 文字/控件（表面保持不透明）+ 底色 .06 门槛（消除播放卡叠影且不露透明洞）")
+        "R3-FIX6：只淡出 miniRow 文字/控件；底色不再走 .06 门槛，p>0 立即不透明、迷你表面只在 p=0 显示（消除白边白闪）")
     comp = c.get("Components.kt", ""); silk = c.get("SilkTuning.kt", "")
     add("F-11", "transformOrigin = TransformOrigin(0f, 0f)" in host and "import androidx.compose.ui.graphics.TransformOrigin" in host
         and "translationX = rect.left" in host and "translationY = rect.top" in host,
@@ -96,6 +97,23 @@ def static_checks():
         and "CompositingStrategy.Offscreen" in comp and "DstIn" in comp
         and "SilkTuning.OFFSCREEN_FADE_DURING_TRANSITION" in comp,
         "R3-FIX5：歌单页头背景去掉落定后才补的模糊（不再先半透再模糊），羽化在转场全程用离屏 DstIn 生效、背景图底边柔和收边")
+    pgs = c.get("PageStack.kt", ""); af = c.get("ArtworkFeather.kt", ""); np = c.get("NowPlayingUi.kt", "")
+    add("F-13", "fun playerArtworkRect(" in pt and "lerpRect(mini, full, progress.coerceIn(0f, 1f))" in pt
+        and "playerPanelRect(p, mini, full.width, full.height)" in ps
+        and "PAGE_HERO_PUSH_RESPONSE = .46f" in pgs and "PAGE_HERO_POP_RESPONSE = .44f" in pgs
+        and "if (entry.heroSpec != null) pageHeroPushSpec() else pagePushSpec()" in pgs
+        and "if (entry.heroSpec != null) pageHeroPopSpec() else pagePopSpec()" in pgs,
+        "R3-FIX6：飞行封面与卡片同 p 同四边线性插值（消 p²/p³ 滞后与独立割裂）；Hero 歌单卡片弹簧放慢到 .46/.44 且只作用于 heroSpec")
+    add("F-14", "fullCoverFeatherStops(" in af and "fullCoverFeatherStops(featherTop, featherBottomStart)" in np
+        and "fullCoverFeatherStops(shared.featherTop, shared.featherBottomStart)" in ps
+        and "BlendMode.DstIn" in ps and "CompositingStrategy.Offscreen" in ps
+        and "var featherTop by mutableFloatStateOf(0f)" in ps and "shared.featherTop = featherTop" in np
+        and "shared.featherBottomStart = featherBottomStart" in np,
+        "R3-FIX6：全屏封面羽化曲线由页面与飞行封面共用，飞行封面首帧即套 DstIn 离屏羽化，不再先硬边棱角再抽一下")
+    add("F-15", "fun playerBackdropAlpha(" in pt and "fun playerMiniSurfaceAlpha(" in pt
+        and "alpha = playerBackdropAlpha(sheet.value)" in ps and "alpha = playerMiniSurfaceAlpha(pv)" in ps
+        and "alpha = (sheet.value / SHEET_BG_ALPHA_GATE)" not in ps,
+        "R3-FIX6：播放展开/收回的底色与迷你表面严格互补交接，消除固定尺寸白底露边（播放展开抽动）")
     return checks
 
 def unit_results(results_dir):

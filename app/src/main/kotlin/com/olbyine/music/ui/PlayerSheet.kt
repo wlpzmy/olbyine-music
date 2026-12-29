@@ -29,8 +29,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -56,7 +59,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_LIMIT_DP
-import com.olbyine.music.ui.motion.SHEET_BG_ALPHA_GATE
 import com.olbyine.music.ui.motion.MotionTelemetry
 import kotlin.math.sqrt
 
@@ -183,6 +185,9 @@ internal class SharedArtworkState {
     var progress: () -> Float = { 1f }
     /** 末段封面交接透明度：0=只画飞行封面，1=只画页面封面，中间 smoothstep 渐变。 */
     var artworkHandoff: () -> Float = { 1f }
+    /** R3-FIX6：全屏封面上下缘羽化的归一化位置，由 FullBleedArtwork 写入，飞行封面第一帧即复用。 */
+    var featherTop by mutableFloatStateOf(0f)
+    var featherBottomStart by mutableFloatStateOf(1f)
 }
 
 private enum class DragAxis { UNDECIDED, SHEET, PAGER, REJECTED }
@@ -403,9 +408,9 @@ internal fun PlayerSheetHost(
                         val rect = cardRect(pv, currentBounds(), hostSize)
                         translationX = rect.left
                         translationY = rect.top
-                        // R3-FIX3：迷你条底/玻璃表面保持不透明（只淡出 miniRow 的文字与控件），
-                        // 否则 p=.12 前 pagesLayer 尚未淡入时卡片会出现透明空洞。
-                        alpha = 1f
+                        // R3-FIX6：仅在完全收起(p=0)显示迷你玻璃表面；p>0 交给整页底色，避免固定尺寸
+                        // 白底在卡片展开/收回中露边造成抽动。
+                        alpha = playerMiniSurfaceAlpha(pv)
                     },
             ) { miniSurface() }
             androidx.compose.runtime.CompositionLocalProvider(LocalGestureExclusions provides exclusions) {
@@ -425,7 +430,8 @@ internal fun PlayerSheetHost(
                     if (MotionTelemetry.enabled) MotionTelemetry.layer("sheet.content", translationY)
                 }
                 Box(Modifier.fillMaxSize().backdropSource(contentSource, enabled = overlayActive).graphicsLayer {
-                    alpha = (sheet.value / SHEET_BG_ALPHA_GATE).coerceIn(0f, 1f)
+                    // R3-FIX6：p>0 底色立即不透明，不再沿旧 .06 门槛漏出 miniSurface 白边（播放展开白闪/抽动）。
+                    alpha = playerBackdropAlpha(sheet.value)
                 }) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
                     val raw = sheet.value
@@ -553,7 +559,17 @@ internal fun PlayerSheetHost(
                             artworkShape.radiusPx = corner
                             shape = artworkShape
                             clip = true
+                            compositingStrategy = CompositingStrategy.Offscreen
                             alpha = ((1f - playerArtworkHandoff(raw)) * (1f - abs(pager.value) * 2f)).coerceIn(0f, 1f)
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            // R3-FIX6：羽化从第一帧就有；与 FullBleedArtwork 用同一组归一化 stops，
+                            // 末段交接时飞行封面与页面封面边缘形状完全一致。
+                            drawRect(
+                                Brush.verticalGradient(*fullCoverFeatherStops(shared.featherTop, shared.featherBottomStart)),
+                                blendMode = BlendMode.DstIn,
+                            )
                         },
                 ) { artwork() }
             }
@@ -564,12 +580,8 @@ internal fun PlayerSheetHost(
 
 private fun lerpFloat(start: Float, end: Float, fraction: Float) = start + (end - start) * fraction
 
-private fun cardRect(p: Float, mini: Rect, full: Size) = Rect(
-    left = lerpFloat(mini.left, 0f, p),
-    top = lerpFloat(mini.top, 0f, p),
-    right = lerpFloat(mini.right, full.width, p),
-    bottom = lerpFloat(mini.bottom, full.height, p),
-)
+private fun cardRect(p: Float, mini: Rect, full: Size): Rect =
+    playerPanelRect(p, mini, full.width, full.height)
 
 private class CardShape : Shape {
     var rect: Rect = Rect.Zero
