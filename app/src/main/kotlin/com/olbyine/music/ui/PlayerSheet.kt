@@ -183,8 +183,8 @@ internal class SharedArtworkState {
     var fullCornerPx by mutableStateOf<Float?>(null)
     /** 播放页展开进度（0 收起，1 完全展开），供全屏封面在动画末段与过渡封面交叉淡入。 */
     var progress: () -> Float = { 1f }
-    /** 末段封面交接透明度：0=只画飞行封面，1=只画页面封面，中间 smoothstep 渐变。 */
-    var artworkHandoff: () -> Float = { 1f }
+    /** R3-FIX7：true=页面封面是唯一实例（飞行 overlay alpha=0）；false=只画飞行 overlay，页面封面不绘制。 */
+    var artworkOnPage: () -> Boolean = { true }
     /** R3-FIX6：全屏封面上下缘羽化的归一化位置，由 FullBleedArtwork 写入，飞行封面第一帧即复用。 */
     var featherTop by mutableFloatStateOf(0f)
     var featherBottomStart by mutableFloatStateOf(1f)
@@ -239,7 +239,7 @@ internal fun PlayerSheetHost(
     val fullArtCorner = with(density) { OlbyineTokens.Corner.artwork.toPx() }
     shared.transitioning = { sheet.value < 0.999f || sheet.dragging }
     shared.progress = { sheet.value.coerceIn(0f, 1f) }
-    shared.artworkHandoff = { playerArtworkHandoff(sheet.value) }
+    shared.artworkOnPage = { playerArtworkOnPage(sheet.value, sheet.dragging) }
     val reduceMotion = LocalReduceMotion.current
     val openSettledAt = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(sheet.value >= 0.9995f) {
@@ -560,7 +560,7 @@ internal fun PlayerSheetHost(
                             shape = artworkShape
                             clip = true
                             compositingStrategy = CompositingStrategy.Offscreen
-                            alpha = ((1f - playerArtworkHandoff(raw)) * (1f - abs(pager.value) * 2f)).coerceIn(0f, 1f)
+                            alpha = (playerFlightArtworkAlpha(raw, sheet.dragging) * (1f - abs(pager.value) * 2f)).coerceIn(0f, 1f)
                         }
                         .drawWithContent {
                             drawContent()

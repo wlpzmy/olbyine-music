@@ -31,7 +31,7 @@ def static_checks():
     fling_calls = len(re.findall(r"flingBehavior\s*=\s*rememberIrisFlingBehavior\(\)", all_text))
     add("A-03", fling_calls >= 6 and "Apache License" in c.get("Fling.kt", ""), f"主列表 flingBehavior 接入 {fling_calls} 处（需≥6），Fling.kt Apache 头")
     add("A-04", "visualEnvelope" not in all_text and "VISUAL_ENVELOPE" not in all_text, "visualEnvelope/VISUAL_ENVELOPE 无残留")
-    add("A-05", ("PLAYER_ARTWORK_HANDOFF_START" in c.get("PlayerTransition.kt", "") or "SHEET_HANDOFF_START" in c.get("PlayerTransition.kt", "")) and "playerPanelRect" in c.get("PlayerTransition.kt", ""), "PlayerTransition 四边面板/handoff 已实现")
+    add("A-05", ("fun playerArtworkOnPage(" in c.get("PlayerTransition.kt", "") or "SHEET_HANDOFF_START" in c.get("PlayerTransition.kt", "")) and "playerPanelRect" in c.get("PlayerTransition.kt", ""), "PlayerTransition 四边面板/单封面承接已实现")
     add("A-06", c.get("PlayerOverdrag.kt", "").count("fun playerOverdragLayers(") == 1, "playerOverdragLayers 唯一定义")
     add("A-07", "miniOnly" not in c.get("PlayerSheet.kt", ""), "PlayerSheet 无 miniOnly 分支")
     add("A-08", "PlaylistHeroHost" in c.get("PageStack.kt", "") and "pushFromHero" in c.get("PageStack.kt", "") and "SharedCoverOverlay(" not in c.get("PageStack.kt", "") and "SharedCoverOverlay(" not in c.get("OnlineUi.kt", ""), "Hero host 接入 PageStack，主页面无 SharedCoverOverlay 调用")
@@ -114,6 +114,15 @@ def static_checks():
         and "alpha = playerBackdropAlpha(sheet.value)" in ps and "alpha = playerMiniSurfaceAlpha(pv)" in ps
         and "alpha = (sheet.value / SHEET_BG_ALPHA_GATE)" not in ps,
         "R3-FIX6：播放展开/收回的底色与迷你表面严格互补交接，消除固定尺寸白底露边（播放展开抽动）")
+    add("F-16", "fun playerArtworkOnPage(" in pt and "PLAYER_ARTWORK_SETTLE_P = 0.999f" in pt
+        and "fun playerFlightArtworkAlpha(" in pt and "fun playerPageArtworkAlpha(" in pt
+        and "var artworkOnPage: () -> Boolean = { true }" in ps
+        and "shared.artworkOnPage = { playerArtworkOnPage(sheet.value, sheet.dragging) }" in ps
+        and "alpha = (playerFlightArtworkAlpha(raw, sheet.dragging) * (1f - abs(pager.value) * 2f)).coerceIn(0f, 1f)" in ps
+        and "if (!shared.artworkOnPage()) return@drawWithContent" in np
+        and "alpha = if (shared.artworkOnPage()) 1f else 0f" in np
+        and "shared.artworkHandoff()" not in np and "playerArtworkHandoff(" not in ps,
+        "R3-FIX7：封面单实例硬交接：转场/拖拽只绘制飞行封面，页面封面整块不绘制；落定后只绘制页面封面，飞行 alpha=0，禁止双封面叠加")
     return checks
 
 def unit_results(results_dir):

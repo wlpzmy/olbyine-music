@@ -10,8 +10,6 @@ import com.olbyine.music.ui.motion.SHEET_CONTENT_ALPHA_END
 import com.olbyine.music.ui.motion.SHEET_CONTENT_ALPHA_START
 import com.olbyine.music.ui.motion.SHEET_MINI_FADE_SPAN
 import com.olbyine.music.ui.motion.SHEET_MINI_FADE_START
-import com.olbyine.music.ui.motion.PLAYER_ARTWORK_HANDOFF_SPAN
-import com.olbyine.music.ui.motion.PLAYER_ARTWORK_HANDOFF_START
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_COEFF
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_LIMIT_DP
 import com.olbyine.music.ui.motion.lerpRect
@@ -114,9 +112,22 @@ internal fun playerMiniChromeAlpha(progress: Float): Float =
 internal fun playerContentOffsetY(progress: Float, miniTop: Float): Float =
     miniTop * (1f - progress.coerceIn(0f, 1f))
 
-/** Cover handoff: flight alpha = 1-h, page cover alpha = h, sum = 1; 仅在末段（.985→1）交接。 */
-internal fun playerArtworkHandoff(progress: Float): Float =
-    smoothstep((progress.coerceIn(0f, 1f) - PLAYER_ARTWORK_HANDOFF_START) / PLAYER_ARTWORK_HANDOFF_SPAN)
+/**
+ * R3-FIX7：封面单实例硬交接（不再交叉淡入）。
+ * p < .999 或任何拖拽/越界拖拽帧：封面只归 PlayerSheet 的飞行 overlay 绘制，页面自己的封面整块不绘制；
+ * p >= .999 且手指已松（落定）：只画页面封面，飞行 overlay alpha=0。
+ * 两个 alpha 严格互补且只有 0/1，任何一帧最多存在一个可见封面，杜绝双封面叠加。
+ */
+internal const val PLAYER_ARTWORK_SETTLE_P = 0.999f
+
+internal fun playerArtworkOnPage(progress: Float, dragging: Boolean): Boolean =
+    !dragging && progress >= PLAYER_ARTWORK_SETTLE_P
+
+internal fun playerFlightArtworkAlpha(progress: Float, dragging: Boolean): Float =
+    if (playerArtworkOnPage(progress, dragging)) 0f else 1f
+
+internal fun playerPageArtworkAlpha(progress: Float, dragging: Boolean): Float =
+    if (playerArtworkOnPage(progress, dragging)) 1f else 0f
 
 /** Page stack non-hero slides in from the right over a 30% parallax base. */
 internal fun pageSlideInX(p: Float, width: Float): Float = (1f - p.coerceIn(0f, 1f)) * width

@@ -1274,7 +1274,8 @@ private fun PlayerArtwork(
                     val s = scaleState.value
                     scaleX = s
                     scaleY = s
-                    alpha = shared.artworkHandoff()
+                    // R3-FIX7：转场期间页面封面不显示，只留飞行封面一个实例。
+                    alpha = if (shared.artworkOnPage()) 1f else 0f
                 }
                 .tiltLayer(tilt)
                 .shadow(
@@ -2418,6 +2419,9 @@ private fun FullBleedArtwork(
                 compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
             }
             .drawWithContent {
+                // R3-FIX7：展开/收回/拖拽全程不绘制页面封面（连暗角与渐变一起跳过），
+                // 只留 PlayerSheet 的飞行封面一个实例，杜绝“后方整页封面 + 前方飞行封面”双封面叠加抽动。
+                if (!shared.artworkOnPage()) return@drawWithContent
                 drawContent()
                 // 封面上下边缘用平滑曲线渐隐成透明，露出后面的模糊背景（没有模糊背景时就是底色）
                 val stops = fullCoverFeatherStops(featherTop, featherBottomStart)

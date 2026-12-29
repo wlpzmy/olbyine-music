@@ -11,7 +11,10 @@ import com.olbyine.music.ui.fullCoverFeatherStops
 import com.olbyine.music.ui.fullCoverTopFeatherFraction
 import com.olbyine.music.ui.fullCoverFadeStart
 import com.olbyine.music.ui.playerContentOffsetY
-import com.olbyine.music.ui.playerArtworkHandoff
+import com.olbyine.music.ui.PLAYER_ARTWORK_SETTLE_P
+import com.olbyine.music.ui.playerArtworkOnPage
+import com.olbyine.music.ui.playerFlightArtworkAlpha
+import com.olbyine.music.ui.playerPageArtworkAlpha
 import com.olbyine.music.ui.playerPanelRect
 import com.olbyine.music.ui.playerMiniChromeAlpha
 import com.olbyine.music.ui.NETEASE_SKELETON_DELAY_MS
@@ -120,14 +123,19 @@ class IrisR3UnitTest {
             assertTrue(a - prevA <= .1f + 1e-4f)
             prevA = a
         }
+        // R3-FIX7：飞行封面/页面封面二选一，alpha 只为 0/1 且从不同时为 1（不交叉淡入、不叠加）。
         for (i in 0..100) {
             val p = i / 100f
-            val h = playerArtworkHandoff(p)
-            assertEquals(1f, h + (1f - h), 1e-6f)
-            assertTrue(h in 0f..1.0001f)
+            val page = playerPageArtworkAlpha(p, false)
+            val flight = playerFlightArtworkAlpha(p, false)
+            assertTrue(page == 0f || page == 1f)
+            assertTrue(flight == 0f || flight == 1f)
+            assertEquals(1f, page + flight, 0f)
+            assertTrue(page * flight == 0f)
         }
-        assertEquals(0f, playerArtworkHandoff(.86f), 1e-5f)
-        assertEquals(1f, playerArtworkHandoff(1f), 1e-5f)
+        assertEquals(0f, playerPageArtworkAlpha(.86f, false), 0f)
+        assertEquals(1f, playerPageArtworkAlpha(1f, false), 0f)
+        assertEquals(0f, playerFlightArtworkAlpha(1f, false), 0f)
         val mini = Rect(40f, 1500f, 1040f, 1760f)
         val full = playerPanelRect(1f, mini, 1080f, 1920f)
         assertEquals(0f, full.left, 1e-3f)
@@ -245,10 +253,14 @@ class IrisR3UnitTest {
         assertEquals(0f, playerContentOffsetY(1f, 900f), 0f)
         assertEquals(0f, playerContentOffsetY(1.2f, 900f), 0f)
         assertEquals(900f, playerContentOffsetY(-.2f, 900f), 0f)
-        // 封面交接推迟到末段，飞行封面与页面封面在同一屏幕位置（卡片顶≤顶距 1.5%）交接。
-        assertEquals(0f, playerArtworkHandoff(.97f), 1e-6f)
-        assertTrue(playerArtworkHandoff(.995f) in .6f.. .9f)
-        assertEquals(1f, playerArtworkHandoff(1f), 1e-5f)
+        // R3-FIX7：落定前（p<.999）页面封面整块不绘制，只有飞行封面；落定后飞行封面临界关掉。
+        assertTrue(playerArtworkOnPage(1f, false))
+        assertFalse(playerArtworkOnPage(.97f, false))
+        assertFalse(playerArtworkOnPage(.995f, false))
+        assertFalse(playerArtworkOnPage(.998f, false))
+        assertTrue(playerArtworkOnPage(.999f, false))
+        assertEquals(1f, playerFlightArtworkAlpha(.97f, false), 0f)
+        assertEquals(0f, playerPageArtworkAlpha(.97f, false), 0f)
     }
 
     @Test fun u17_lxHeroOriginCarriesCoverAndRouteKey() {
@@ -430,5 +442,36 @@ class IrisR3UnitTest {
         }
         assertEquals(1f, playerMiniSurfaceAlpha(-.2f), 0f)
         assertEquals(1f, playerBackdropAlpha(1.5f), 0f)
+    }
+
+    @Test fun u25_singleArtworkInstanceAcrossExpandDragAndOverdrag() {
+        // R3-FIX7：展开全程 + 收回起手拖拽 + 越界拖拽都只能有一个封面实例。
+        for (dragging in listOf(false, true)) {
+            for (p in listOf(-.2f, 0f, .2f, .5f, .86f, .97f, .985f, .995f, .998f, .9989f)) {
+                assertFalse("p=$p dragging=$dragging", playerArtworkOnPage(p, dragging))
+                assertEquals(1f, playerFlightArtworkAlpha(p, dragging), 0f)
+                assertEquals(0f, playerPageArtworkAlpha(p, dragging), 0f)
+            }
+        }
+        // 完全展开但手还在拖（收回起手）：立刻切回飞行封面，不能出现 1 帧双封面或空窗。
+        assertFalse(playerArtworkOnPage(1f, true))
+        assertEquals(1f, playerFlightArtworkAlpha(1f, true), 0f)
+        assertEquals(0f, playerPageArtworkAlpha(1f, true), 0f)
+        // 落定：只画页面封面，飞行 overlay 归零；越界回弹（p>1 未拖拽）也由页面封面持有。
+        assertTrue(playerArtworkOnPage(1f, false))
+        assertTrue(playerArtworkOnPage(1.1f, false))
+        assertEquals(0f, playerFlightArtworkAlpha(1f, false), 0f)
+        assertEquals(1f, playerPageArtworkAlpha(1f, false), 0f)
+        // 与 PlayerSheet.transitioning 的落定门槛同一数值，避免两个阈值错开一帧。
+        assertEquals(0.999f, PLAYER_ARTWORK_SETTLE_P, 0f)
+        for (i in 0..200) {
+            val p = i / 100f
+            for (d in listOf(false, true)) {
+                val f = playerFlightArtworkAlpha(p, d)
+                val g = playerPageArtworkAlpha(p, d)
+                assertTrue(f * g == 0f)
+                assertEquals(1f, f + g, 0f)
+            }
+        }
     }
 }
