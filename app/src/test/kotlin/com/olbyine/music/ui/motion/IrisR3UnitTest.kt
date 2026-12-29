@@ -339,4 +339,33 @@ class IrisR3UnitTest {
         assertEquals(1f, TouchSpring(0f, .25f).dampingRatio, 0f)
         assertEquals(.35f, TouchSpring(.65f, .42f).dampingRatio, 1e-5f)
     }
+
+    @Test fun u21_coverFlightEdgesAreMonotonicAndTopLeftPivotLandsExactly() {
+        // R3-FIX5：248px 卡片封面→178px 页头封面，若仍绕中心缩放，视觉框会在落位时偏移 (248-178)/2=35px；
+        // 改为左上角轴心后，视觉框 == 飞行矩形，四条边单调逼近目标、无过冲，.86 精确落位。
+        val origin = Rect(24f, 640f, 272f, 888f)
+        val target = Rect(34f, 156f, 212f, 334f)
+        val centerPivotDrift = (origin.width - target.width) / 2f
+        assertTrue(centerPivotDrift > 30f)
+        assertTrue(rectDistance(target.translate(centerPivotDrift, centerPivotDrift), target) > 60f)
+        fun flight(p: Float): Rect =
+            lerpRect(origin, target, smoothstep((p / SHEET_HANDOFF_START).coerceIn(0f, 1f)))
+        var prev = flight(0f)
+        assertEquals(origin, prev)
+        for (i in 1..100) {
+            val cur = flight(i / 100f)
+            assertTrue(cur.left >= prev.left - 1e-4f)
+            assertTrue(cur.top <= prev.top + 1e-4f)
+            assertTrue(cur.right <= prev.right + 1e-4f)
+            assertTrue(cur.bottom <= prev.bottom + 1e-4f)
+            val step = maxOf(
+                abs(cur.left - prev.left), abs(cur.top - prev.top),
+                abs(cur.right - prev.right), abs(cur.bottom - prev.bottom),
+            )
+            assertTrue(step < 25f)
+            prev = cur
+        }
+        assertEquals(target, flight(SHEET_HANDOFF_START))
+        assertEquals(target, flight(1f))
+    }
 }

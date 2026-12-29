@@ -8,7 +8,7 @@ package com.olbyine.music.ui.motion
 internal object SilkTuning {
     const val BLUR_DURING_TRANSITION = false
     const val GLASS_DURING_TRANSITION = false
-    const val OFFSCREEN_FADE_DURING_TRANSITION = false
+    const val OFFSCREEN_FADE_DURING_TRANSITION = true  // R3-FIX5：头图边缘羽化在转场全程生效，不再落定才出现
     const val SHIMMER_DURING_TRANSITION = false
     const val BOOST_REFRESH_DURING_TRANSITION = true
     const val STABLE_HEADER_GEOMETRY = true

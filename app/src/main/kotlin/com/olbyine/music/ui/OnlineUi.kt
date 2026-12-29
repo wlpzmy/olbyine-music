@@ -1146,15 +1146,15 @@ internal fun NeteasePlaylistPage(
 
     val exposeColor = com.olbyine.music.ui.motion.rememberExposeColor("playlist-${playlist.id}", summary.coverUrl ?: songs.firstOrNull()?.coverUrl)
     val headerCover = summary.coverUrl ?: songs.firstOrNull()?.coverUrl
-    // R3-FIX：顶部露色不再露出 pageSurface 灰条——列表后面钉住一层与头部同图的模糊底；
-    // 底部视口剪到迷你播放器上沿，下拉时整页不再滑进迷你播放器/底栏造成元素重叠。
+    // R3-FIX5：顶部背景不再在落定后补模糊（去 last-minute blur），保持同一张清晰背景图，
+    // 由 fadeOutBottom 在转场全程做底部羽化；底部视口仍剪到迷你播放器上沿防元素重叠。
     val overscrollClip = if (bottomContentPadding > 0.dp) bottomContentPadding + 36.dp else 0.dp
     Box(Modifier.fillMaxSize().background(exposeColor)) {
         if (headerCover != null) {
             Box(Modifier.fillMaxWidth().height(360.dp).fadeOutBottom(.45f)) {
                 UrlImage(
                     headerCover?.let { "$it?param=500y500" },
-                    Modifier.fillMaxSize().pageHeaderBlur(40.dp).background(exposeColor),
+                    Modifier.fillMaxSize().background(exposeColor),
                 )
                 Box(
                     Modifier.fillMaxSize().background(
@@ -1191,7 +1191,7 @@ internal fun NeteasePlaylistPage(
                 Box(Modifier.matchParentSize().fadeOutBottom(.45f).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
                     UrlImage(
                         headerCover?.let { "$it?param=500y500" },
-                        Modifier.fillMaxSize().pageHeaderBlur(40.dp).background(exposeColor),
+                        Modifier.fillMaxSize().background(exposeColor),
                     )
                     Box(
                         Modifier.fillMaxSize().background(

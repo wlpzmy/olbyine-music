@@ -88,6 +88,14 @@ def static_checks():
         and "SHEET_MINI_FADE_START = 0.02f" in toks and "SHEET_MINI_FADE_SPAN = 0.14f" in toks
         and "SHEET_BG_ALPHA_GATE = 0.06f" in toks,
         "R3-FIX3：只淡出迷你条 miniRow 文字/控件（表面保持不透明）+ 底色 .06 门槛（消除播放卡叠影且不露透明洞）")
+    comp = c.get("Components.kt", ""); silk = c.get("SilkTuning.kt", "")
+    add("F-11", "transformOrigin = TransformOrigin(0f, 0f)" in host and "import androidx.compose.ui.graphics.TransformOrigin" in host
+        and "translationX = rect.left" in host and "translationY = rect.top" in host,
+        "R3-FIX5：飞行封面缩放改为左上角轴心（translation=rect.left/top），消除默认中心缩放导致的 +35px 漂移、入位停顿与交接跳变")
+    add("F-12", "pageHeaderBlur" not in online and "const val OFFSCREEN_FADE_DURING_TRANSITION = true" in silk
+        and "CompositingStrategy.Offscreen" in comp and "DstIn" in comp
+        and "SilkTuning.OFFSCREEN_FADE_DURING_TRANSITION" in comp,
+        "R3-FIX5：歌单页头背景去掉落定后才补的模糊（不再先半透再模糊），羽化在转场全程用离屏 DstIn 生效、背景图底边柔和收边")
     return checks
 
 def unit_results(results_dir):

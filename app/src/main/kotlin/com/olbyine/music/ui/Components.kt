@@ -811,8 +811,9 @@ internal fun Modifier.fadeOutBottom(from: Float = .5f): Modifier {
     val transition = LocalPageTransitionActive.current
     return this
         .graphicsLayer {
-            compositingStrategy = if (transition.value) androidx.compose.ui.graphics.CompositingStrategy.Auto
-            else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+            val feather = !transition.value || SilkTuning.OFFSCREEN_FADE_DURING_TRANSITION
+            compositingStrategy = if (feather) androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+            else androidx.compose.ui.graphics.CompositingStrategy.Auto
         }
         .drawWithContent {
             drawContent()

@@ -33,6 +33,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -145,6 +146,9 @@ internal fun PlaylistHeroHost(
                         // 与 heroCoverReveal 的页面封面同点渐变交接。
                         val travel = smoothstep((p / SHEET_HANDOFF_START).coerceIn(0f, 1f))
                         val rect = lerpRect(coverOrigin, targetLocal, travel)
+                        // R3-FIX5：缩放必须绕左上角；默认 transformOrigin 是中心，封面缩放时会整体
+                        // 向下右漂移 (baseW-rect.w)/2（实拍约 35px），到 .86 停住后交接才跳回页头封面。
+                        transformOrigin = TransformOrigin(0f, 0f)
                         translationX = rect.left
                         translationY = rect.top
                         scaleX = rect.width / baseW
