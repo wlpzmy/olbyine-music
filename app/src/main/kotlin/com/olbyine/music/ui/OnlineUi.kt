@@ -116,6 +116,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalDensity
@@ -152,6 +153,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val NeteaseRed = Color(0xFFE5303C)
+/** R3-FIX3：歌单页首屏骨架延迟出现，快速加载时完全不出骨架，避免开卡骨架闪。 */
+internal const val NETEASE_SKELETON_DELAY_MS = 420L
 
 @Composable
 internal fun NeteaseScreen(
@@ -958,16 +961,27 @@ private fun LikedCard(playlist: NeteasePlaylistSummary, onClick: () -> Unit) {
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistTile(playlist: NeteasePlaylistSummary, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
+    var cardRect by remember(playlist.id) { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var coverRect by remember(playlist.id) { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val prefetchScope = rememberCoroutineScope()
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+        Modifier.fillMaxWidth().onGloballyPositioned { cardRect = it.boundsInRoot() }.clip(RoundedCornerShape(20.dp))
             .coverOrigin("playlist")
             .silkPress { if (MotionTelemetry.enabled) MotionTelemetry.press("playlist") }
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = {
+                    com.olbyine.music.ui.motion.PlaylistOriginCache.record(playlist.id.toString(), cardRect, coverRect, playlist.coverUrl)
+                    val heroUrl = playlist.coverUrl?.let { "$it?param=500y500" }
+                    prefetchScope.launch { prefetchUrlImage(heroUrl, 256) }
+                    onClick()
+                },
+                onLongClick = onLongClick,
+            )
             .padding(6.dp),
     ) {
         UrlImage(
             playlist.coverUrl?.let { "$it?param=400y400" },
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            Modifier.fillMaxWidth().aspectRatio(1f).onGloballyPositioned { coverRect = it.boundsInRoot() }.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),
         )
         Text(playlist.name, Modifier.padding(start = 2.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
@@ -1033,6 +1047,20 @@ internal fun NeteasePlaylistPage(
 ) {
     val allSongs = state.songs
     val summary = state.openPlaylist?.takeIf { it.id == playlist.id } ?: playlist
+    var showSkeleton by remember(playlist.id) { mutableStateOf(false) }
+    LaunchedEffect(playlist.id, state.songsLoading, allSongs.isEmpty()) {
+        if (state.songsLoading && allSongs.isEmpty()) {
+            kotlinx.coroutines.delay(NETEASE_SKELETON_DELAY_MS)
+            showSkeleton = true
+        } else {
+            showSkeleton = false
+        }
+    }
+    val skeletonAlpha by androidx.compose.animation.core.animateFloatAsState(
+        if (showSkeleton && state.songsLoading && allSongs.isEmpty()) 1f else 0f,
+        tween(180),
+        label = "playlist-skeleton",
+    )
     val headerSummary = remember(playlist.id) { summary }
     val showSearch = remember(playlist.id) { summary.trackCount > 8 }
     var query by androidx.compose.runtime.saveable.rememberSaveable(playlist.id) { mutableStateOf("") }
@@ -1125,7 +1153,7 @@ internal fun NeteasePlaylistPage(
         if (headerCover != null) {
             Box(Modifier.fillMaxWidth().height(360.dp).fadeOutBottom(.45f)) {
                 UrlImage(
-                    headerCover.let { "$it?param=200y200" },
+                    headerCover?.let { "$it?param=500y500" },
                     Modifier.fillMaxSize().pageHeaderBlur(40.dp).background(exposeColor),
                 )
                 Box(
@@ -1162,8 +1190,8 @@ internal fun NeteasePlaylistPage(
             ) {
                 Box(Modifier.matchParentSize().fadeOutBottom(.45f).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
                     UrlImage(
-                        headerCover?.let { "$it?param=200y200" },
-                        Modifier.fillMaxSize().pageHeaderBlur(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        headerCover?.let { "$it?param=500y500" },
+                        Modifier.fillMaxSize().pageHeaderBlur(40.dp).background(exposeColor),
                     )
                     Box(
                         Modifier.fillMaxSize().background(
@@ -1200,7 +1228,7 @@ internal fun NeteasePlaylistPage(
                         ) { StyledIcon(Icons.Rounded.Favorite, null, Modifier.size(48.dp), tint = Color.White) }
                     } else {
                         val cover = summary.coverUrl ?: songs.firstOrNull()?.coverUrl
-                        UrlImage(cover?.let { "$it?param=500y500" }, Modifier.size(112.dp).heroCoverReveal().pageCoverAnchor("header").clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
+                        UrlImage(cover?.let { "$it?param=500y500" }, Modifier.size(112.dp).heroCoverReveal().pageCoverAnchor("header").clip(RoundedCornerShape(20.dp)).background(exposeColor))
                     }
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f).heroChromeReveal()) {
@@ -1301,9 +1329,14 @@ internal fun NeteasePlaylistPage(
             }
             }
         }
-        if (state.songsLoading && songs.isEmpty()) {
-            skeletonRows(10, compact = true)
-        } else if (state.songsLoading) {
+        if (skeletonAlpha > .01f) {
+            item(key = "skeleton") {
+                Column(Modifier.fillMaxWidth().graphicsLayer { alpha = skeletonAlpha }) {
+                    repeat(10) { SkeletonRow(compact = true) }
+                }
+            }
+        }
+        if (state.songsLoading && songs.isNotEmpty()) {
             item(key = "loading") { Box(itemMotion().fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() } }
         }
         state.message?.let { message ->

@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_LIMIT_DP
+import com.olbyine.music.ui.motion.SHEET_BG_ALPHA_GATE
 import com.olbyine.music.ui.motion.MotionTelemetry
 import kotlin.math.sqrt
 
@@ -402,6 +403,8 @@ internal fun PlayerSheetHost(
                         val rect = cardRect(pv, currentBounds(), hostSize)
                         translationX = rect.left
                         translationY = rect.top
+                        // R3-FIX3：迷你条底/玻璃表面保持不透明（只淡出 miniRow 的文字与控件），
+                        // 否则 p=.12 前 pagesLayer 尚未淡入时卡片会出现透明空洞。
                         alpha = 1f
                     },
             ) { miniSurface() }
@@ -422,7 +425,7 @@ internal fun PlayerSheetHost(
                     if (MotionTelemetry.enabled) MotionTelemetry.layer("sheet.content", translationY)
                 }
                 Box(Modifier.fillMaxSize().backdropSource(contentSource, enabled = overlayActive).graphicsLayer {
-                    alpha = (sheet.value / .18f).coerceIn(0f, 1f)
+                    alpha = (sheet.value / SHEET_BG_ALPHA_GATE).coerceIn(0f, 1f)
                 }) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
                     val raw = sheet.value
@@ -495,7 +498,7 @@ internal fun PlayerSheetHost(
                         val rect = cardRect(p, currentBounds(), hostSize)
                         translationX = rect.left
                         translationY = rect.top
-                        alpha = 1f
+                        alpha = playerMiniChromeAlpha(p)
                     },
             ) { miniRow() }
             val full = shared.bounds

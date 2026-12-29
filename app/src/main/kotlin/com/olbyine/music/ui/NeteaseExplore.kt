@@ -224,12 +224,15 @@ private sealed interface LoadPhase {
 internal fun NeteaseCoverCard(playlist: NeteasePlaylistSummary, onClick: () -> Unit, modifier: Modifier = Modifier) {
     var cardRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var coverRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val prefetchScope = rememberCoroutineScope()
     Column(
         modifier
             .clip(RoundedCornerShape(18.dp))
             .onGloballyPositioned { cardRect = it.boundsInRoot() }
             .clickable {
-                com.olbyine.music.ui.motion.PlaylistOriginCache.record(playlist.id.toString(), cardRect, coverRect)
+                com.olbyine.music.ui.motion.PlaylistOriginCache.record(playlist.id.toString(), cardRect, coverRect, playlist.coverUrl)
+                val heroUrl = playlist.coverUrl?.let { "$it?param=500y500" }
+                prefetchScope.launch { prefetchUrlImage(heroUrl, 256) }
                 onClick()
             }
             .padding(6.dp),

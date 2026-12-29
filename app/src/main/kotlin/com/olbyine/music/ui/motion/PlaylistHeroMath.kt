@@ -68,6 +68,24 @@ internal fun heroPanelRect(p: Float, card: Rect, host: Rect): Rect {
 internal fun heroPanelCornerPx(p: Float, density: Float): Float =
     (HERO_CORNER_START_DP * density) * (1f - p.coerceIn(0f, 1f))
 
+/**
+ * R3-FIX3：Layer2 不再用“整页原尺寸裁剪进面板”（会把右/下内容直接切掉、看起来重叠跳位），
+ * 而是按面板宽度 / 页面宽度整体等比缩放，并在面板左上角对齐，页面内容与背景一起从卡片放大到全屏。
+ */
+internal fun heroContentScale(panel: Rect, host: Rect): Float =
+    (panel.width / host.width.coerceAtLeast(1f)).coerceAtLeast(.0001f)
+
+/** R3-FIX3：页面局部坐标里的页头封面，按当前面板缩放后的屏幕矩形；飞行封面在 .86→1 与页面封面同点交接。 */
+internal fun heroScaledCoverRect(panel: Rect, targetLocal: Rect, host: Rect): Rect {
+    val s = heroContentScale(panel, host)
+    return Rect(
+        left = panel.left + targetLocal.left * s,
+        top = panel.top + targetLocal.top * s,
+        right = panel.left + targetLocal.right * s,
+        bottom = panel.top + targetLocal.bottom * s,
+    )
+}
+
 internal fun heroCoverCornerPx(p: Float, density: Float): Float {
     val q = p.coerceIn(0f, 1f)
     return (HERO_CORNER_START_DP + (HERO_COVER_CORNER_END_DP - HERO_CORNER_START_DP) * q) * density

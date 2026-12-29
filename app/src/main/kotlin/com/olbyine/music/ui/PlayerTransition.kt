@@ -8,6 +8,8 @@ import com.olbyine.music.ui.motion.IrisSwitches
 import com.olbyine.music.ui.motion.PAGE_PARALLAX
 import com.olbyine.music.ui.motion.SHEET_CONTENT_ALPHA_END
 import com.olbyine.music.ui.motion.SHEET_CONTENT_ALPHA_START
+import com.olbyine.music.ui.motion.SHEET_MINI_FADE_SPAN
+import com.olbyine.music.ui.motion.SHEET_MINI_FADE_START
 import com.olbyine.music.ui.motion.PLAYER_ARTWORK_HANDOFF_SPAN
 import com.olbyine.music.ui.motion.PLAYER_ARTWORK_HANDOFF_START
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_COEFF
@@ -96,6 +98,13 @@ internal fun playerPanelRect(progress: Float, mini: Rect, hostW: Float, hostH: F
 /** Content (title/progress/controls) fades in smoothly between p=.12 and p=.46. */
 internal fun playerContentAlpha(progress: Float): Float =
     smoothstep((progress.coerceIn(0f, 1f) - SHEET_CONTENT_ALPHA_START) / (SHEET_CONTENT_ALPHA_END - SHEET_CONTENT_ALPHA_START))
+
+/**
+ * R3-FIX3：迷你条 chrome 的透明度。p=0 为 1；p=.02→.16 内淡出到 0，
+ * 早于 playerContentAlpha 的 .12→.46 淡入，展开/收回时迷你条标题与播放页标题不会同屏叠加。
+ */
+internal fun playerMiniChromeAlpha(progress: Float): Float =
+    1f - smoothstep((progress.coerceIn(0f, 1f) - SHEET_MINI_FADE_START) / SHEET_MINI_FADE_SPAN)
 
 /**
  * 播放卡片展开/收回时，页面内容整体跟随卡片顶边平移（p=0 在迷你条位置，p=1 回到 0）。

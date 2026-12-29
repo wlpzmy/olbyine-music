@@ -7,6 +7,8 @@ import com.olbyine.music.ui.playerContentAlpha
 import com.olbyine.music.ui.playerContentOffsetY
 import com.olbyine.music.ui.playerArtworkHandoff
 import com.olbyine.music.ui.playerPanelRect
+import com.olbyine.music.ui.playerMiniChromeAlpha
+import com.olbyine.music.ui.NETEASE_SKELETON_DELAY_MS
 import com.olbyine.music.ui.sheetReleaseCloseMixed
 import com.olbyine.music.ui.sheetReleaseClose
 import com.olbyine.music.ui.playerSheetDragProgress
@@ -256,6 +258,87 @@ class IrisR3UnitTest {
         assertEquals(card, origin!!.cardRect)
         assertEquals(cover, origin.coverRect)
         assertEquals("cover.jpg", origin.coverUrl)
+        PlaylistOriginCache.clear()
+    }
+
+    @Test fun u18_heroContentScalesWithPanelAndCoverLocksToScaledTarget() {
+        // R3-FIX3：Layer2 整页按“面板宽/宿主宽”等比缩放，不再把最终版式硬裁进面板。
+        val host = Rect(0f, 0f, 580f, 1280f)
+        val card = Rect(24f, 300f, 186f, 462f)
+        val coverOrigin = Rect(24f, 300f, 162f, 438f)
+        val targetLocal = Rect(20f, 84f, 132f, 196f)
+        val p0 = heroPanelRect(0f, card, host)
+        val p1 = heroPanelRect(1f, card, host)
+        assertEquals(card.width / host.width, heroContentScale(p0, host), 1e-5f)
+        assertEquals(1f, heroContentScale(p1, host), 1e-5f)
+        for (i in 0..100) {
+            val p = i / 100f
+            val panel = heroPanelRect(p, card, host)
+            val s = heroContentScale(panel, host)
+            assertTrue(s > 0f && s <= 1.0001f)
+            assertEquals(panel.width, host.width * s, .02f)
+            val scaled = heroScaledCoverRect(panel, targetLocal, host)
+            assertEquals(panel.left + targetLocal.left * s, scaled.left, .02f)
+            assertEquals(panel.top + targetLocal.top * s, scaled.top, .02f)
+            assertEquals(panel.left + targetLocal.right * s, scaled.right, .02f)
+            assertEquals(panel.top + targetLocal.bottom * s, scaled.bottom, .02f)
+            assertTrue(scaled.left >= panel.left - .01f && scaled.right <= panel.right + .01f)
+        }
+        // 飞行封面全程逐帧连续（1% 步长无突跳），且 .86 之后精确锁在缩放后的页面封面上。
+        fun flight(p: Float): Rect {
+            val panel = heroPanelRect(p, card, host)
+            val targetNow = heroScaledCoverRect(panel, targetLocal, host)
+            val travel = smoothstep((p / SHEET_HANDOFF_START).coerceIn(0f, 1f))
+            return lerpRect(coverOrigin, targetNow, travel)
+        }
+        var prev = flight(0f)
+        var maxStep = 0f
+        for (i in 1..100) {
+            val cur = flight(i / 100f)
+            val step = maxOf(abs(cur.left - prev.left), abs(cur.top - prev.top), abs(cur.right - prev.right), abs(cur.bottom - prev.bottom))
+            if (step > maxStep) maxStep = step
+            assertTrue(step < 20f)
+            prev = cur
+        }
+        assertTrue(maxStep > 0.1f)
+        val locked = flight(1f)
+        val handoff = heroScaledCoverRect(heroPanelRect(.86f, card, host), targetLocal, host)
+        assertTrue(locked.left <= handoff.left + .01f && locked.right >= handoff.right - .01f)
+        assertTrue(heroCoverAlpha(.86f) == 1f)
+        assertTrue(heroCoverAlpha(.9995f) <= .001f)
+    }
+
+    @Test fun u19_playerMiniChromeFadesBeforePageChromeEnters() {
+        // R3-FIX3：迷你条 chrome 在 .02→.16 先淡出，页面内容 .12→.46 才淡入，杜绝双标题/控件叠影。
+        assertEquals(1f, playerMiniChromeAlpha(0f), 1e-6f)
+        assertEquals(1f, playerMiniChromeAlpha(.02f), 1e-6f)
+        assertEquals(0f, playerMiniChromeAlpha(.16f), 1e-5f)
+        assertEquals(0f, playerMiniChromeAlpha(.5f), 1e-6f)
+        assertEquals(0f, playerMiniChromeAlpha(1f), 1e-6f)
+        var prev = playerMiniChromeAlpha(.02f)
+        for (i in 1..14) {
+            val a = playerMiniChromeAlpha(.02f + i * .01f)
+            assertTrue(a <= prev + 1e-5f)
+            assertTrue(prev - a <= .12f)
+            prev = a
+        }
+        for (i in 0..100) {
+            val p = i / 100f
+            assertTrue(playerMiniChromeAlpha(p) + playerContentAlpha(p) <= 1.0001f)
+        }
+        assertEquals(.06f, SHEET_BG_ALPHA_GATE, 1e-6f)
+    }
+
+    @Test fun u20_neteaseSkeletonDelayAndCoverKeyAligned() {
+        // R3-FIX3：首屏骨架延迟 420ms 才允许出现；封面统一 500y500 + 256 边缓存键。
+        assertEquals(420L, NETEASE_SKELETON_DELAY_MS)
+        PlaylistOriginCache.clear()
+        val card = Rect(1f, 2f, 100f, 120f)
+        val cover = Rect(5f, 6f, 95f, 106f)
+        PlaylistOriginCache.record("ncm-1", card, cover, "https://p1.music.126.net/a.jpg", 9L)
+        val origin = PlaylistOriginCache.get("ncm-1")
+        assertNotNull(origin)
+        assertEquals("https://p1.music.126.net/a.jpg", origin!!.coverUrl)
         PlaylistOriginCache.clear()
     }
 

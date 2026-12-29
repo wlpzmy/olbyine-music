@@ -35,6 +35,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -115,17 +116,18 @@ internal fun PlaylistHeroHost(
         val oy = hostOrigin.y
         val card = spec.cardRect.translate(-ox, -oy)
         val coverOrigin = spec.coverRect.translate(-ox, -oy)
-        val anchored = anchors?.header?.translate(-ox, -oy)
-            ?: spec.targetCoverRect?.translate(-ox, -oy)
-        // Fallback only before the first layout pass (the header anchor is measured before the
-        // animation starts because PageStack waits one frame before animating p 0 -> 1).
+        val pageRoot = remember { HeroPageRootHolder() }
+        // R3-FIX3：锚点优先取页面局部坐标（不含外层缩放/平移），飞行封面目标按当前面板缩放实时换算；
+        // 没有局部锚点时回退到页面坐标里的 20dp/84dp 位置，首帧前亦不会漂移。
         val fallbackTarget = Rect(
             host.left + 20f * d,
             host.top + 84f * d,
             host.left + (20f + HERO_PAGE_COVER_DP) * d,
             host.top + (84f + HERO_PAGE_COVER_DP) * d,
         )
-        val target = anchored ?: fallbackTarget
+        val targetLocal = anchors?.heroHeader
+            ?: spec.targetCoverRect?.translate(-ox, -oy)
+            ?: fallbackTarget
         // Layer 1 (with Layer 0 tint painting the same rounded panel so no transparent corners leak).
         Box(
             Modifier.fillMaxSize().graphicsLayer {
@@ -144,9 +146,10 @@ internal fun PlaylistHeroHost(
                 }
             }.background(tint),
         )
-        // Layer 2: final layout, clipped to the same panel. No whole-page alpha: the page is
-        // visible from the first frame; individual elements use LocalHeroProgress reveals.
-        CompositionLocalProvider(LocalHeroProgress provides progress) {
+        // Layer 2: final layout scaled to the growing panel. Outer layer clips in host coords;
+        // inner layer scales/translates the whole page so nothing is cropped at intermediate p.
+        // No whole-page alpha: individual elements use LocalHeroProgress reveals.
+        CompositionLocalProvider(LocalHeroProgress provides progress, LocalHeroPageRoot provides pageRoot) {
             Box(
                 Modifier.fillMaxSize().graphicsLayer {
                     val p = progress().coerceIn(0f, 1f)
@@ -162,7 +165,24 @@ internal fun PlaylistHeroHost(
                     }
                     alpha = 1f
                 },
-            ) { content() }
+            ) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .onGloballyPositioned { pageRoot.attach(it) }
+                        .graphicsLayer {
+                            val p = progress().coerceIn(0f, 1f)
+                            if (p < HERO_CLIP_EPS) {
+                                val rect = heroPanelRect(p, card, host)
+                                val s = heroContentScale(rect, host)
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                scaleX = s
+                                scaleY = s
+                                translationX = rect.left
+                                translationY = rect.top
+                            }
+                        },
+                ) { content() }
+            }
         }
         // Layer 3: one real cover from the list card rect to the measured 112dp header rect.
         if (spec.coverUrl != null && coverOrigin.width > 0f) {
@@ -177,7 +197,12 @@ internal fun PlaylistHeroHost(
                             alpha = 0f
                             return@graphicsLayer
                         }
-                        val rect = lerpRect(coverOrigin, target, p)
+                        // R3-FIX3：p<.86 从原卡封面飞到“缩放后的页面封面位置”；p>=.86 精确锁在
+                        // 缩放后的页头封面矩形上，与 heroCoverReveal 的页面封面同点渐变交接。
+                        val panel = heroPanelRect(p, card, host)
+                        val targetNow = heroScaledCoverRect(panel, targetLocal, host)
+                        val travel = smoothstep((p / SHEET_HANDOFF_START).coerceIn(0f, 1f))
+                        val rect = lerpRect(coverOrigin, targetNow, travel)
                         translationX = rect.left
                         translationY = rect.top
                         scaleX = rect.width / baseW

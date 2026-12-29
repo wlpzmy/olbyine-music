@@ -56,6 +56,11 @@ internal const val SHEET_HANDOFF_SPAN = 0.14f
 /** 播放页飞行封面与页面封面交接：页面内容随卡片平移，仅在卡片几乎落位（.985→1）时换手。 */
 internal const val PLAYER_ARTWORK_HANDOFF_START = 0.985f
 internal const val PLAYER_ARTWORK_HANDOFF_SPAN = 0.015f
+/** R3-FIX3：迷你条 chrome 在展开起始段先淡出，页面内容 .12 后才淡入，两套文字不再同屏叠影。 */
+internal const val SHEET_MINI_FADE_START = 0.02f
+internal const val SHEET_MINI_FADE_SPAN = 0.14f
+/** R3-FIX3：展开/收回时播放页底色在 p=.06 前就完全不透明，收回末段也不透出底页。 */
+internal const val SHEET_BG_ALPHA_GATE = 0.06f
 internal const val ARTWORK_BOUNCE_MAX = 0.015f
 internal const val ARTWORK_BOUNCE_RESPONSE = 0.30f
 internal const val ARTWORK_BOUNCE_DAMPING = 0.88f

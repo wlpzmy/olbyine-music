@@ -12,6 +12,8 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import kotlin.math.hypot
@@ -44,6 +46,9 @@ internal class CoverAnchorState {
     var card by mutableStateOf<Rect?>(null)
     var header by mutableStateOf<Rect?>(null)
     var page by mutableStateOf<Rect?>(null)
+    /** R3-FIX3：页头封面在“页面局部坐标”里的矩形，不含 Hero 缩放层的变换，飞行封面按面板缩放实时对齐。 */
+    var heroHeader by mutableStateOf<Rect?>(null)
+    var heroPage by mutableStateOf<Rect?>(null)
 
     fun record(role: String, r: Rect) {
         when (role) {
@@ -54,8 +59,49 @@ internal class CoverAnchorState {
         }
     }
 
+    fun recordHeroLocal(role: String, r: Rect) {
+        when (role) {
+            "header" -> heroHeader = r
+            "page" -> heroPage = r
+        }
+    }
+
     fun resolve(preferHeader: Boolean): Rect? = CoverOrigins.pick(preferHeader, card, header)
 }
+
+/**
+ * R3-FIX3：Hero Layer2 把整页缩放到放大面板内后，页面内部锚点必须相对于页面根坐标测量，
+ * 否则 boundsInRoot 会带外层 scale/translation，飞行封面目标会随缩放漂移。
+ * 子节点可能先于根节点收到 onGloballyPositioned，未就绪时挂起，根 attach 后补算。
+ */
+internal class HeroPageRootHolder {
+    var coordinates: LayoutCoordinates? = null
+    private val pending = mutableListOf<Pair<LayoutCoordinates, (Rect?) -> Unit>>()
+
+    fun attach(root: LayoutCoordinates) {
+        coordinates = root
+        if (!root.isAttached) return
+        val queued = pending.toList()
+        pending.clear()
+        queued.forEach { (anchor, cb) ->
+            if (anchor.isAttached) cb(localRect(root, anchor))
+        }
+    }
+
+    fun resolve(anchor: LayoutCoordinates, cb: (Rect?) -> Unit) {
+        val root = coordinates
+        val local = if (root != null && root.isAttached && anchor.isAttached) localRect(root, anchor) else null
+        if (local != null) cb(local) else pending += anchor to cb
+    }
+
+    private fun localRect(root: LayoutCoordinates, anchor: LayoutCoordinates): Rect? = runCatching {
+        val pos = root.localPositionOf(anchor, Offset.Zero)
+        val size: Size = Size(anchor.size.width.toFloat(), anchor.size.height.toFloat())
+        Rect(pos.x, pos.y, pos.x + size.width, pos.y + size.height)
+    }.getOrNull()
+}
+
+internal val LocalHeroPageRoot = staticCompositionLocalOf<HeroPageRootHolder?> { null }
 
 internal val LocalCoverAnchors = staticCompositionLocalOf<CoverAnchorState?> { null }
 
@@ -67,7 +113,21 @@ internal fun Modifier.coverOrigin(role: String = "card"): Modifier = composed {
 
 internal fun Modifier.silkAnchor(role: String = "card"): Modifier = coverOrigin(role)
 
-internal fun Modifier.pageCoverAnchor(role: String = "page"): Modifier = coverOrigin(role)
+internal fun Modifier.pageCoverAnchor(role: String = "page"): Modifier = composed {
+    val state = LocalCoverAnchors.current
+    if (state == null) return@composed this
+    val pageRoot = LocalHeroPageRoot.current
+    onGloballyPositioned { coords ->
+        if (pageRoot == null) {
+            state.record(role, coords.boundsInRoot())
+        } else {
+            pageRoot.resolve(coords) { local ->
+                if (local != null) state.recordHeroLocal(role, local)
+                else state.record(role, coords.boundsInRoot())
+            }
+        }
+    }
+}
 
 /**
  * M1：共享封面 overlay。按 enve 包络把封面从 cardRect 插值到 headerRect（或反向），

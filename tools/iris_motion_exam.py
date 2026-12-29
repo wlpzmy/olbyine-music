@@ -44,7 +44,7 @@ def static_checks():
     add("A-13", "PlaylistHeroSpec" in c.get("PlaylistHeroMath.kt", "") and "PlaylistHeroHost" in c.get("PlaylistHeroHost.kt", ""), "Hero 数学/宿主文件存在")
     host = c.get("PlaylistHeroHost.kt", ""); online = c.get("OnlineUi.kt", ""); over = c.get("Overscroll.kt", "")
     add("F-01", "alpha = heroChromeAlpha(p)" not in host and "alpha = 1f" in host and "LocalHeroProgress" in host
-        and "anchors?.header" in host and "heroCoverReveal" in host and "heroRowReveal" in host,
+        and ("anchors?.header" in host or "anchors?.heroHeader" in host) and "heroCoverReveal" in host and "heroRowReveal" in host,
         "R3-FIX：Hero Layer2 不做整页 alpha；封面用真实 header 锚点；逐元素显现 modifier 存在")
     add("F-02", "heroChromeReveal" in online and "heroCoverReveal" in online and "heroRowReveal" in online
         and 'pageCoverAnchor("header")' in online,
@@ -67,6 +67,26 @@ def static_checks():
         and "PlaylistOriginCache.record(\"kw:BOARD:" in kuwo and "pages.pushFromHero(" in kuwo
         and "heroCoverReveal().pageCoverAnchor(\"header\")" in kuwo and "heroChromeReveal()" in kuwo and "heroRowReveal(index)" in kuwo,
         "R3-FIX2：洛雪卡片记录起点并接入 Hero/元素揭示，修复无卡片动效")
+    phm = c.get("PlaylistHeroMath.kt", ""); ch = c.get("CoverHandoff.kt", ""); vm = c.get("MainViewModel.kt", ""); nx = c.get("NeteaseExplore.kt", "")
+    add("F-08", "heroContentScale(rect, host)" in host and "heroScaledCoverRect(panel, targetLocal, host)" in host
+        and "LocalHeroPageRoot provides pageRoot" in host and "anchors?.heroHeader" in host
+        and "recordHeroLocal" in ch and "localPositionOf(anchor, Offset.Zero)" in ch
+        and "fun heroContentScale(" in phm and "fun heroScaledCoverRect(" in phm and "scaleX = s" in host,
+        "R3-FIX3：Hero 内容随面板等比缩放 + 页面局部锚点 + 飞行封面锁定缩放后的页头封面（消除重叠/跳位）")
+    add("F-09", "NETEASE_SKELETON_DELAY_MS = 420L" in online and "delay(NETEASE_SKELETON_DELAY_MS)" in online
+        and "animateFloatAsState" in online and "skeletonRows(10, compact = true)" not in online
+        and "?param=200y200" not in online and "headerCover?.let { \"$it?param=500y500\" }" in online
+        and "skeletonRows(10, compact = true)" not in online
+        and "PlaylistOriginCache.record(playlist.id.toString(), cardRect, coverRect, playlist.coverUrl)" in online
+        and "PlaylistOriginCache.record(playlist.id.toString(), cardRect, coverRect, playlist.coverUrl)" in nx
+        and "prefetchUrlImage(heroUrl, 256)" in online and "prefetchUrlImage(heroUrl, 256)" in nx
+        and "prefetchUrlImage(url, 256)" in vm,
+        "R3-FIX3：歌单骨架延迟 420ms 淡入；封面统一 500y500/256 缓存键并记录/预取网易云卡片起点")
+    add("F-10", "fun playerMiniChromeAlpha(" in pt and "alpha = playerMiniChromeAlpha(pv)" not in ps
+        and "alpha = playerMiniChromeAlpha(p)" in ps and "SHEET_BG_ALPHA_GATE" in ps
+        and "SHEET_MINI_FADE_START = 0.02f" in toks and "SHEET_MINI_FADE_SPAN = 0.14f" in toks
+        and "SHEET_BG_ALPHA_GATE = 0.06f" in toks,
+        "R3-FIX3：只淡出迷你条 miniRow 文字/控件（表面保持不透明）+ 底色 .06 门槛（消除播放卡叠影且不露透明洞）")
     return checks
 
 def unit_results(results_dir):

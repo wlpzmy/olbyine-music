@@ -6323,7 +6323,8 @@ private fun buildFileTagFieldRows(
         neteasePrefetchPolicy.mark(key)
         val url = playlist.coverUrl?.let { "$it?param=500y500" }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { com.olbyine.music.ui.prefetchUrlImage(url, 500) }
+            // R3-FIX3：与 UrlImage 默认 SMALL_COVER_EDGE=256 对齐，开卡命中同一缓存键。
+            runCatching { com.olbyine.music.ui.prefetchUrlImage(url, 256) }
         }
     }
 
