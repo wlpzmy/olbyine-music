@@ -31,7 +31,7 @@ def static_checks():
     fling_calls = len(re.findall(r"flingBehavior\s*=\s*rememberIrisFlingBehavior\(\)", all_text))
     add("A-03", fling_calls >= 6 and "Apache License" in c.get("Fling.kt", ""), f"主列表 flingBehavior 接入 {fling_calls} 处（需≥6），Fling.kt Apache 头")
     add("A-04", "visualEnvelope" not in all_text and "VISUAL_ENVELOPE" not in all_text, "visualEnvelope/VISUAL_ENVELOPE 无残留")
-    add("A-05", "SHEET_HANDOFF_START" in c.get("PlayerTransition.kt", "") and "playerPanelRect" in c.get("PlayerTransition.kt", ""), "PlayerTransition 四边面板/handoff 已实现")
+    add("A-05", ("PLAYER_ARTWORK_HANDOFF_START" in c.get("PlayerTransition.kt", "") or "SHEET_HANDOFF_START" in c.get("PlayerTransition.kt", "")) and "playerPanelRect" in c.get("PlayerTransition.kt", ""), "PlayerTransition 四边面板/handoff 已实现")
     add("A-06", c.get("PlayerOverdrag.kt", "").count("fun playerOverdragLayers(") == 1, "playerOverdragLayers 唯一定义")
     add("A-07", "miniOnly" not in c.get("PlayerSheet.kt", ""), "PlayerSheet 无 miniOnly 分支")
     add("A-08", "PlaylistHeroHost" in c.get("PageStack.kt", "") and "pushFromHero" in c.get("PageStack.kt", "") and "SharedCoverOverlay(" not in c.get("PageStack.kt", "") and "SharedCoverOverlay(" not in c.get("OnlineUi.kt", ""), "Hero host 接入 PageStack，主页面无 SharedCoverOverlay 调用")
@@ -55,6 +55,18 @@ def static_checks():
     add("F-04", "Stiffness = 140f" in over and "Damping = 23.664f" in over and "critical" in over
         and "{ entry.progress.value }" in c.get("PageStack.kt", ""),
         "R3-FIX：Overscroll 临界阻尼柔和回弹；PageStack 以 lambda 传 progress 不整页重组")
+    bd = c.get("Backdrop.kt", "")
+    bypass_ok = re.search(r"dynamics\?\.bypass\?\.invoke\(\) == true\) \{[^}]*drawContent\(\)[^}]*return@drawWithContent", bd, re.S) is not None
+    add("F-05", bypass_ok, "R3-FIX2：glass bypass 分支补 drawContent，转场窗口不再吞掉整页内容（白屏根因）")
+    pt = c.get("PlayerTransition.kt", ""); ps = c.get("PlayerSheet.kt", "")
+    add("F-06", "fun playerContentOffsetY(" in pt and "translationY = playerContentOffsetY(sheet.value, currentBounds().top)" in ps
+        and "PLAYER_ARTWORK_HANDOFF_START = 0.985f" in toks,
+        "R3-FIX2：播放页内容随卡片顶边平移 + 封面交接收窄到末段，消除双标题/控件残片")
+    kuwo = c.get("KuwoUi.kt", "")
+    add("F-07", "PlaylistOriginCache.record(\"lx:" in kuwo and "PlaylistOriginCache.record(\"kw:PLAYLIST:" in kuwo
+        and "PlaylistOriginCache.record(\"kw:BOARD:" in kuwo and "pages.pushFromHero(" in kuwo
+        and "heroCoverReveal().pageCoverAnchor(\"header\")" in kuwo and "heroChromeReveal()" in kuwo and "heroRowReveal(index)" in kuwo,
+        "R3-FIX2：洛雪卡片记录起点并接入 Hero/元素揭示，修复无卡片动效")
     return checks
 
 def unit_results(results_dir):

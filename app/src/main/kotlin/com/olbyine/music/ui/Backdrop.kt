@@ -206,7 +206,10 @@ internal fun Modifier.glass(
         .drawWithContent {
             placement
             if (dynamics?.bypass?.invoke() == true) {
+                // 转场窗口跳过玻璃模糊，但必须先铺 fallback 再画内容——
+                // 缺 drawContent 会把整页子内容吞掉，只留一块主题底色（开卡白屏根因）。
                 drawRect(style.fallback)
+                drawContent()
                 return@drawWithContent
             }
             GlassMotion.frame

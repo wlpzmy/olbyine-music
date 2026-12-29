@@ -53,6 +53,9 @@ internal const val SHEET_CONTENT_ALPHA_START = 0.12f
 internal const val SHEET_CONTENT_ALPHA_END = 0.46f
 internal const val SHEET_HANDOFF_START = 0.86f
 internal const val SHEET_HANDOFF_SPAN = 0.14f
+/** 播放页飞行封面与页面封面交接：页面内容随卡片平移，仅在卡片几乎落位（.985→1）时换手。 */
+internal const val PLAYER_ARTWORK_HANDOFF_START = 0.985f
+internal const val PLAYER_ARTWORK_HANDOFF_SPAN = 0.015f
 internal const val ARTWORK_BOUNCE_MAX = 0.015f
 internal const val ARTWORK_BOUNCE_RESPONSE = 0.30f
 internal const val ARTWORK_BOUNCE_DAMPING = 0.88f

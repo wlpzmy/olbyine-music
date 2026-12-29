@@ -436,7 +436,13 @@ internal fun PlayerSheetHost(
                     if (MotionTelemetry.enabled) MotionTelemetry.layer("sheet.bg", translationY)
                 }) { background() }
                 Box(pagesLayer) {
-                Box(if (split) Modifier.fillMaxHeight().fillMaxWidth(.5f).clipToBounds() else Modifier.fillMaxSize()) {
+                Box(
+                    (if (split) Modifier.fillMaxHeight().fillMaxWidth(.5f).clipToBounds() else Modifier.fillMaxSize())
+                        .graphicsLayer {
+                            // 内容随卡片顶边平移，顶部折叠栏/页头/控件与最终版式全程咬合（不再固定屏幕被卡片裁出残片）
+                            translationY = playerContentOffsetY(sheet.value, currentBounds().top)
+                        },
+                ) {
                     if (infoPage != null) {
                         Box(
                             Modifier.fillMaxSize().graphicsLayer {
@@ -462,12 +468,16 @@ internal fun PlayerSheetHost(
                 if (lyricsPage != null) {
                     Box(pagesLayer) {
                         Box(
-                            if (split) Modifier.fillMaxHeight().fillMaxWidth(.5f).align(Alignment.CenterEnd)
-                            else Modifier.fillMaxSize().graphicsLayer {
-                                val q = pager.value.coerceIn(0f, 1f)
-                                translationX = (1f - q) * size.width
-                                alpha = if (q <= .001f && !pager.dragging) 0f else 0.25f + 0.75f * q
-                            },
+                            (if (split) Modifier.fillMaxHeight().fillMaxWidth(.5f).align(Alignment.CenterEnd)
+                            else Modifier.fillMaxSize())
+                                .graphicsLayer {
+                                    translationY = playerContentOffsetY(sheet.value, currentBounds().top)
+                                    if (!split) {
+                                        val q = pager.value.coerceIn(0f, 1f)
+                                        translationX = (1f - q) * size.width
+                                        alpha = if (q <= .001f && !pager.dragging) 0f else 0.25f + 0.75f * q
+                                    }
+                                },
                         ) {
                             if (LYRICS_OVERSCROLL_ENABLED) lyricsPage()
                             else androidx.compose.runtime.CompositionLocalProvider(LocalOverscrollFactory provides null) { lyricsPage() }

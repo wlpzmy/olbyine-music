@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import com.olbyine.music.ui.artworkMicroBounceScale
 import com.olbyine.music.ui.playerContentAlpha
+import com.olbyine.music.ui.playerContentOffsetY
 import com.olbyine.music.ui.playerArtworkHandoff
 import com.olbyine.music.ui.playerPanelRect
 import com.olbyine.music.ui.sheetReleaseCloseMixed
@@ -230,6 +231,32 @@ class IrisR3UnitTest {
             if (x > peak) peak = x
         }
         assertEquals(1000f * SpringReturn.PeakPerSpeed, peak, .5f)
+    }
+
+    @Test fun u16_sheetContentFollowsCardTop() {
+        // 内容层随卡片顶边平移：p=0 在迷你条顶，p=.5 居中，p=1 归零；与 header 始终同一坐标系。
+        assertEquals(900f, playerContentOffsetY(0f, 900f), 0f)
+        assertEquals(450f, playerContentOffsetY(.5f, 900f), 1e-4f)
+        assertEquals(0f, playerContentOffsetY(1f, 900f), 0f)
+        assertEquals(0f, playerContentOffsetY(1.2f, 900f), 0f)
+        assertEquals(900f, playerContentOffsetY(-.2f, 900f), 0f)
+        // 封面交接推迟到末段，飞行封面与页面封面在同一屏幕位置（卡片顶≤顶距 1.5%）交接。
+        assertEquals(0f, playerArtworkHandoff(.97f), 1e-6f)
+        assertTrue(playerArtworkHandoff(.995f) in .6f.. .9f)
+        assertEquals(1f, playerArtworkHandoff(1f), 1e-5f)
+    }
+
+    @Test fun u17_lxHeroOriginCarriesCoverAndRouteKey() {
+        PlaylistOriginCache.clear()
+        val card = Rect(10f, 20f, 100f, 120f)
+        val cover = Rect(15f, 25f, 95f, 105f)
+        PlaylistOriginCache.record("lx:demo", card, cover, "cover.jpg", 123L)
+        val origin = PlaylistOriginCache.get("lx:demo")
+        assertNotNull(origin)
+        assertEquals(card, origin!!.cardRect)
+        assertEquals(cover, origin.coverRect)
+        assertEquals("cover.jpg", origin.coverUrl)
+        PlaylistOriginCache.clear()
     }
 
     @Test fun u13_touchMotionMath() {

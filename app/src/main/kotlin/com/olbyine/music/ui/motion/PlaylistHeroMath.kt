@@ -21,6 +21,7 @@ internal data class PlaylistOrigin(
     val playlistId: String,
     val cardRect: Rect,
     val coverRect: Rect,
+    val coverUrl: String? = null,
     val recordedAt: Long,
 )
 
@@ -30,9 +31,15 @@ internal object PlaylistOriginCache {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PlaylistOrigin>?) = size > 16
     }
 
-    fun record(playlistId: String, cardRect: Rect, coverRect: Rect, now: Long = android.os.SystemClock.uptimeMillis()) {
+    fun record(
+        playlistId: String,
+        cardRect: Rect,
+        coverRect: Rect,
+        coverUrl: String? = null,
+        now: Long = android.os.SystemClock.uptimeMillis(),
+    ) {
         if (playlistId.isEmpty()) return
-        map[playlistId] = PlaylistOrigin(playlistId, cardRect, coverRect, now)
+        map[playlistId] = PlaylistOrigin(playlistId, cardRect, coverRect, coverUrl, now)
     }
 
     fun get(playlistId: String): PlaylistOrigin? = map[playlistId]

@@ -75,6 +75,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -86,6 +89,12 @@ import com.olbyine.music.data.KuwoPlaylist
 import com.olbyine.music.data.KuwoSong
 import com.olbyine.music.data.LxPlaylist
 import com.olbyine.music.data.StartPageCatalog
+import com.olbyine.music.ui.motion.PlaylistHeroSpec
+import com.olbyine.music.ui.motion.PlaylistOriginCache
+import com.olbyine.music.ui.motion.heroChromeReveal
+import com.olbyine.music.ui.motion.heroCoverReveal
+import com.olbyine.music.ui.motion.heroRowReveal
+import com.olbyine.music.ui.motion.pageCoverAnchor
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -204,7 +213,24 @@ internal fun KuwoScreen(
         var keep = 0
         while (keep < current.size && keep < desired.size && current[keep] == desired[keep]) keep++
         repeat(current.size - keep) { pages.pop() }
-        for (index in keep until desired.size) pages.pushFromTouch(desired[index])
+        for (index in keep until desired.size) {
+            val route = desired[index]
+            val origin = PlaylistOriginCache.get(route.key)
+            if (origin != null) {
+                pages.pushFromHero(
+                    route,
+                    PlaylistHeroSpec(
+                        playlistId = route.key,
+                        cardRect = origin.cardRect,
+                        coverRect = origin.coverRect,
+                        coverUrl = origin.coverUrl,
+                        targetCoverRect = null,
+                    ),
+                )
+            } else {
+                pages.pushFromTouch(route)
+            }
+        }
     }
 
     PageStack(
@@ -607,15 +633,27 @@ private fun LxMineTab(
 
 @Composable
 private fun LxPlaylistTile(playlist: LxPlaylist, onClick: () -> Unit, onLongClick: () -> Unit) {
+    var cardRect by remember { mutableStateOf(Rect.Zero) }
+    var coverRect by remember { mutableStateOf(Rect.Zero) }
+    val coverUrl = playlist.songs.firstOrNull()?.coverUrl
     Column(
         Modifier.fillMaxWidth()
+            .onGloballyPositioned { cardRect = it.boundsInRoot() }
             .clip(RoundedCornerShape(20.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = {
+                    PlaylistOriginCache.record("lx:${playlist.id}", cardRect, coverRect, coverUrl)
+                    onClick()
+                },
+                onLongClick = onLongClick,
+            )
             .padding(6.dp),
     ) {
         UrlImage(
-            playlist.songs.firstOrNull()?.coverUrl,
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp))
+            coverUrl,
+            Modifier.fillMaxWidth().aspectRatio(1f)
+                .onGloballyPositioned { coverRect = it.boundsInRoot() }
+                .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         )
         Text(
@@ -718,13 +756,23 @@ private fun KuwoChartsTab(
                 }
             }
             gridItemsIndexed(boards, key = { index, it -> "bd:$index:${it.id}" }) { _, board ->
+                var cardRect by remember { mutableStateOf(Rect.Zero) }
+                var coverRect by remember { mutableStateOf(Rect.Zero) }
                 MotionItem {
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onOpenBoard(board.id) },
+                        Modifier.fillMaxWidth()
+                            .onGloballyPositioned { cardRect = it.boundsInRoot() }
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                PlaylistOriginCache.record("kw:BOARD:${board.id}", cardRect, coverRect, board.coverUrl)
+                                onOpenBoard(board.id)
+                            },
                     ) {
                         UrlImage(
                             board.coverUrl,
-                            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
+                            Modifier.fillMaxWidth().aspectRatio(1f)
+                                .onGloballyPositioned { coverRect = it.boundsInRoot() }
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                         )
                         Spacer(Modifier.height(6.dp))
@@ -894,6 +942,7 @@ private fun KuwoSearchTab(
         when (type) {
             search.TYPE_PLAYLIST -> {
                 items(state.searchPlaylists, key = { "pl-${it.platform}-${it.id}" }) { playlist ->
+                    val kwId = playlist.id.toLongOrNull() ?: 0L
                     LxSearchResultRow(
                         coverUrl = playlist.coverUrl,
                         title = playlist.name,
@@ -902,8 +951,10 @@ private fun KuwoSearchTab(
                             "${playlist.songCount} 首",
                             playlist.playCount.takeIf { it > 0L }?.let { "播放 ${formatCount(it)}" },
                         ).joinToString(" · "),
+                        originKey = if (playlist.platform == search.KW) "kw:PLAYLIST:$kwId"
+                            else "lxsearch:${playlist.platform}:${search.TYPE_PLAYLIST}:${playlist.id}",
                     ) {
-                        if (playlist.platform == search.KW) onOpenPlaylist(playlist.id.toLongOrNull() ?: 0L)
+                        if (playlist.platform == search.KW) onOpenPlaylist(kwId)
                         else onOpenSearchCollection(playlist.platform, search.TYPE_PLAYLIST, playlist.id, playlist.name, "", playlist.coverUrl)
                     }
                 }
@@ -921,6 +972,7 @@ private fun KuwoSearchTab(
                             artist.description.takeIf { it.isNotBlank() },
                         ).joinToString(" · "),
                         round = true,
+                        originKey = "lxsearch:${artist.platform}:${search.TYPE_ARTIST}:${artist.id}",
                     ) {
                         onOpenSearchCollection(artist.platform, search.TYPE_ARTIST, artist.id, artist.name, "", artist.coverUrl)
                     }
@@ -936,6 +988,7 @@ private fun KuwoSearchTab(
                             album.songCount.takeIf { it > 0 }?.let { "${it} 首" },
                             album.date.takeIf { it.isNotBlank() },
                         ).joinToString(" · "),
+                        originKey = "lxsearch:${album.platform}:${search.TYPE_ALBUM}:${album.id}",
                     ) {
                         onOpenSearchCollection(album.platform, search.TYPE_ALBUM, album.id, album.name, album.artist, album.coverUrl)
                     }
@@ -980,19 +1033,28 @@ private fun LxSearchResultRow(
     title: String,
     subtitle: String,
     round: Boolean = false,
+    originKey: String? = null,
     onClick: () -> Unit,
 ) {
+    var cardRect by remember { mutableStateOf(Rect.Zero) }
+    var coverRect by remember { mutableStateOf(Rect.Zero) }
     Row(
         Modifier.fillMaxWidth()
             .padding(vertical = 1.dp)
+            .onGloballyPositioned { if (originKey != null) cardRect = it.boundsInRoot() }
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable {
+                if (originKey != null) PlaylistOriginCache.record(originKey, cardRect, coverRect, coverUrl)
+                onClick()
+            }
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         UrlImage(
             coverUrl,
-            Modifier.size(56.dp).clip(RoundedCornerShape(if (round) 28.dp else 10.dp))
+            Modifier.size(56.dp)
+                .onGloballyPositioned { if (originKey != null) coverRect = it.boundsInRoot() }
+                .clip(RoundedCornerShape(if (round) 28.dp else 10.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         )
         Spacer(Modifier.width(12.dp))
@@ -1156,10 +1218,21 @@ private fun RecommendCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
+    var cardRect by remember { mutableStateOf(Rect.Zero) }
+    var coverRect by remember { mutableStateOf(Rect.Zero) }
+    Column(
+        modifier.onGloballyPositioned { cardRect = it.boundsInRoot() }
+            .clip(RoundedCornerShape(14.dp))
+            .clickable {
+                PlaylistOriginCache.record("kw:PLAYLIST:${playlist.id}", cardRect, coverRect, playlist.coverUrl)
+                onClick()
+            },
+    ) {
         UrlImage(
             playlist.coverUrl,
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
+            Modifier.fillMaxWidth().aspectRatio(1f)
+                .onGloballyPositioned { coverRect = it.boundsInRoot() }
+                .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         )
         Spacer(Modifier.height(7.dp))
@@ -1424,7 +1497,7 @@ private fun KuwoCollectionPage(
         item(key = "head") {
             Column(Modifier.statusBarsPadding().padding(horizontal = 4.dp)) {
                 Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heroChromeReveal(), verticalAlignment = Alignment.CenterVertically) {
                     OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 38.dp, iconSize = 19.dp)
                     Spacer(Modifier.weight(1f))
                     if (songs.isNotEmpty()) {
@@ -1441,7 +1514,7 @@ private fun KuwoCollectionPage(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     UrlImage(
                         coverUrl,
-                        Modifier.size(108.dp).clip(RoundedCornerShape(18.dp))
+                        Modifier.size(108.dp).heroCoverReveal().pageCoverAnchor("header").clip(RoundedCornerShape(18.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     ) {
                         Box(
@@ -1458,7 +1531,7 @@ private fun KuwoCollectionPage(
                         }
                     }
                     Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
+                    Column(Modifier.weight(1f).heroChromeReveal()) {
                         Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -1471,7 +1544,7 @@ private fun KuwoCollectionPage(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.heroChromeReveal(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     PillButton("播放", { onPlay(songs, songs.indexOfFirst { it.isMatched }.coerceAtLeast(0), false) }, icon = Icons.Rounded.PlayArrow, enabled = songs.any { it.isMatched })
                     PillButton("随机", { onPlay(songs, 0, true) }, icon = Icons.Rounded.Shuffle, style = PillStyle.TONAL, enabled = songs.any { it.isMatched })
                 }
@@ -1488,6 +1561,7 @@ private fun KuwoCollectionPage(
         itemsIndexed(songs, key = { index, song -> "song:$index:${song.id}" }) { index, song ->
             KuwoSongRow(
                 song = song,
+                modifier = Modifier.heroRowReveal(index),
                 current = currentTrackId == song.mediaId,
                 rank = if (showRank) index + 1 else null,
                 savedIds = savedIds,
@@ -1549,6 +1623,7 @@ private fun KuwoCollectionPage(
 @Composable
 private fun KuwoSongRow(
     song: KuwoSong,
+    modifier: Modifier = Modifier,
     current: Boolean,
     rank: Int? = null,
     savedIds: Set<Long> = emptySet(),
@@ -1563,7 +1638,7 @@ private fun KuwoSongRow(
         else -> androidx.compose.ui.graphics.Color.Transparent
     }
     Row(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .padding(vertical = 1.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(highlight)

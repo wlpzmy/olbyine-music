@@ -8,8 +8,8 @@ import com.olbyine.music.ui.motion.IrisSwitches
 import com.olbyine.music.ui.motion.PAGE_PARALLAX
 import com.olbyine.music.ui.motion.SHEET_CONTENT_ALPHA_END
 import com.olbyine.music.ui.motion.SHEET_CONTENT_ALPHA_START
-import com.olbyine.music.ui.motion.SHEET_HANDOFF_SPAN
-import com.olbyine.music.ui.motion.SHEET_HANDOFF_START
+import com.olbyine.music.ui.motion.PLAYER_ARTWORK_HANDOFF_SPAN
+import com.olbyine.music.ui.motion.PLAYER_ARTWORK_HANDOFF_START
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_COEFF
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_LIMIT_DP
 import com.olbyine.music.ui.motion.smoothstep
@@ -97,9 +97,17 @@ internal fun playerPanelRect(progress: Float, mini: Rect, hostW: Float, hostH: F
 internal fun playerContentAlpha(progress: Float): Float =
     smoothstep((progress.coerceIn(0f, 1f) - SHEET_CONTENT_ALPHA_START) / (SHEET_CONTENT_ALPHA_END - SHEET_CONTENT_ALPHA_START))
 
-/** Cover handoff: flight alpha = 1-h, page cover alpha = h, sum = 1; starts at .86. */
+/**
+ * 播放卡片展开/收回时，页面内容整体跟随卡片顶边平移（p=0 在迷你条位置，p=1 回到 0）。
+ * 这样顶部折叠栏、页头、标题、封面与控件始终按最终版式咬合在卡片内，避免内容固定屏幕上被卡片
+ * 裁出半截（控件残片、双标题错位）。
+ */
+internal fun playerContentOffsetY(progress: Float, miniTop: Float): Float =
+    miniTop * (1f - progress.coerceIn(0f, 1f))
+
+/** Cover handoff: flight alpha = 1-h, page cover alpha = h, sum = 1; 仅在末段（.985→1）交接。 */
 internal fun playerArtworkHandoff(progress: Float): Float =
-    smoothstep((progress.coerceIn(0f, 1f) - SHEET_HANDOFF_START) / SHEET_HANDOFF_SPAN)
+    smoothstep((progress.coerceIn(0f, 1f) - PLAYER_ARTWORK_HANDOFF_START) / PLAYER_ARTWORK_HANDOFF_SPAN)
 
 /** Page stack non-hero slides in from the right over a 30% parallax base. */
 internal fun pageSlideInX(p: Float, width: Float): Float = (1f - p.coerceIn(0f, 1f)) * width
