@@ -240,11 +240,6 @@ internal fun PlayerSheetHost(
     shared.transitioning = { sheet.value < 0.999f || sheet.dragging }
     shared.progress = { sheet.value.coerceIn(0f, 1f) }
     shared.artworkOnPage = { playerArtworkOnPage(sheet.value, sheet.dragging) }
-    val reduceMotion = LocalReduceMotion.current
-    val openSettledAt = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(sheet.value >= 0.9995f) {
-        if (sheet.value >= 0.9995f) openSettledAt.floatValue = System.nanoTime() / 1_000_000_000f
-    }
     val transitionActive = remember { derivedStateOf { sheet.value < 0.999f || sheet.dragging } }
     val overdragState = remember { derivedStateOf {
         if (sheet.dragging && sheet.value > 1f) sheetOverdragPx(sheet.value, currentBounds().top.coerceAtLeast(1f)) else 0f
@@ -540,13 +535,8 @@ internal fun PlayerSheetHost(
                             )
                             val rect = playerArtworkRect(p, miniArt, target)
                             val scaleValue = rect.width / full.width
-                            val micro = if (raw >= 0.9995f) {
-                                artworkMicroBounceScale(
-                                    System.nanoTime() / 1_000_000_000f - openSettledAt.floatValue,
-                                    enabled = com.olbyine.music.ui.motion.SilkTuning.SHEET_OPEN_ARTWORK_BOUNCE,
-                                    reduceMotion = reduceMotion,
-                                )
-                            } else 1f
+                            // R3-FIX8：飞行封面到 p=1 精确交接前不做额外微回弹缩放，避免与页面封面 1.0x 之间出现末帧缩放差。
+                            val micro = 1f
                             transformOrigin = TransformOrigin(0f, 0f)
                             scaleX = scaleValue * micro
                             scaleY = (rect.height / full.height) * micro

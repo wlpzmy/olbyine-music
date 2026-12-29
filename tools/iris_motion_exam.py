@@ -114,7 +114,7 @@ def static_checks():
         and "alpha = playerBackdropAlpha(sheet.value)" in ps and "alpha = playerMiniSurfaceAlpha(pv)" in ps
         and "alpha = (sheet.value / SHEET_BG_ALPHA_GATE)" not in ps,
         "R3-FIX6：播放展开/收回的底色与迷你表面严格互补交接，消除固定尺寸白底露边（播放展开抽动）")
-    add("F-16", "fun playerArtworkOnPage(" in pt and "PLAYER_ARTWORK_SETTLE_P = 0.999f" in pt
+    add("F-16", "fun playerArtworkOnPage(" in pt and "PLAYER_ARTWORK_SETTLE_P = 1f" in pt
         and "fun playerFlightArtworkAlpha(" in pt and "fun playerPageArtworkAlpha(" in pt
         and "var artworkOnPage: () -> Boolean = { true }" in ps
         and "shared.artworkOnPage = { playerArtworkOnPage(sheet.value, sheet.dragging) }" in ps
@@ -123,6 +123,18 @@ def static_checks():
         and "alpha = if (shared.artworkOnPage()) 1f else 0f" in np
         and "shared.artworkHandoff()" not in np and "playerArtworkHandoff(" not in ps,
         "R3-FIX7：封面单实例硬交接：转场/拖拽只绘制飞行封面，页面封面整块不绘制；落定后只绘制页面封面，飞行 alpha=0，禁止双封面叠加")
+    add("F-17", "fun stablePlayerTopInsetPx(" in pt and "fun stablePlayerBottomInsetPx(" in pt
+        and "WindowInsets.statusBarsIgnoringVisibility.getTop(safeDensity)" in np
+        and "WindowInsets.displayCutout.getTop(safeDensity)" in np
+        and "WindowInsets.navigationBarsIgnoringVisibility.getBottom(safeDensity)" in np
+        and "stablePlayerTopInsetPx(" in np and "stablePlayerBottomInsetPx(" in np
+        and "Modifier.fillMaxWidth().padding(top = stableTop)" in np
+        and "Modifier.fillMaxSize().padding(bottom = stableBottom).padding(horizontal = 26.dp)" in np
+        and "val navBottom = stableBottom" in np and "val statusTop = stableTop" in np
+        and "Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 26.dp)" not in np
+        and "Modifier.fillMaxWidth().statusBarsPadding()) {\n                PlayerTopBar(" not in np
+        and "openSettledAt" not in ps and "artworkMicroBounceScale(" not in ps,
+        "R3-FIX8：全屏播放页布局安全区只用忽略显隐的稳定 insets（状态栏/挖孔最大 + 导航栏），不跟随系统栏隐藏动画与延迟补回挖孔而末帧跳位；飞行封面不在 p=1 交接前做微回弹缩放")
     return checks
 
 def unit_results(results_dir):

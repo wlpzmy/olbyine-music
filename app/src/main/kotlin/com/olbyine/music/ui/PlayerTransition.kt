@@ -114,14 +114,30 @@ internal fun playerContentOffsetY(progress: Float, miniTop: Float): Float =
 
 /**
  * R3-FIX7：封面单实例硬交接（不再交叉淡入）。
- * p < .999 或任何拖拽/越界拖拽帧：封面只归 PlayerSheet 的飞行 overlay 绘制，页面自己的封面整块不绘制；
- * p >= .999 且手指已松（落定）：只画页面封面，飞行 overlay alpha=0。
+ * 转场/拖拽帧：封面只归 PlayerSheet 的飞行 overlay 绘制，页面自己的封面整块不绘制；
+ * 落定（p 达到精确的 1，或越界回弹 p>1）且手指已松：只画页面封面，飞行 overlay alpha=0。
  * 两个 alpha 严格互补且只有 0/1，任何一帧最多存在一个可见封面，杜绝双封面叠加。
+ *
+ * R3-FIX8：落定阈值从 .999 收紧到 1f。弹簧结束时 SpringValue 会精确写入 1f，
+ * 此时飞行矩形 playerArtworkRect(1f)=目标矩形，尺寸/位置/圆角/羽化与页面封面零残差，
+ * 消除 .999→1 仍有的亚像素/1px 末帧跳变。
  */
-internal const val PLAYER_ARTWORK_SETTLE_P = 0.999f
+internal const val PLAYER_ARTWORK_SETTLE_P = 1f
 
 internal fun playerArtworkOnPage(progress: Float, dragging: Boolean): Boolean =
     !dragging && progress >= PLAYER_ARTWORK_SETTLE_P
+
+/**
+ * R3-FIX8：播放页布局安全区稳定值的纯函数部分。
+ * 全屏隐藏系统栏时 WindowInsets.statusBars 会先随动画降到 0，随后 keepClearOfCutout 再把挖孔高度补回
+ * （本机录屏里落定帧顶栏与封面因此整体下跳 61px）。布局不能消费会跳变的可见性 insets：
+ * 顶部固定取「忽略显隐的状态栏高度」与「物理挖孔高度」的较大值，底部固定取忽略显隐的导航栏高度。
+ */
+internal fun stablePlayerTopInsetPx(statusBarPx: Int, cutoutPx: Int): Int =
+    maxOf(statusBarPx, cutoutPx).coerceAtLeast(0)
+
+internal fun stablePlayerBottomInsetPx(navBarPx: Int): Int =
+    navBarPx.coerceAtLeast(0)
 
 internal fun playerFlightArtworkAlpha(progress: Float, dragging: Boolean): Float =
     if (playerArtworkOnPage(progress, dragging)) 0f else 1f

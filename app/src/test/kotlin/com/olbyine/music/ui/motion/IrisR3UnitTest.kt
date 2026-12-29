@@ -15,6 +15,8 @@ import com.olbyine.music.ui.PLAYER_ARTWORK_SETTLE_P
 import com.olbyine.music.ui.playerArtworkOnPage
 import com.olbyine.music.ui.playerFlightArtworkAlpha
 import com.olbyine.music.ui.playerPageArtworkAlpha
+import com.olbyine.music.ui.stablePlayerTopInsetPx
+import com.olbyine.music.ui.stablePlayerBottomInsetPx
 import com.olbyine.music.ui.playerPanelRect
 import com.olbyine.music.ui.playerMiniChromeAlpha
 import com.olbyine.music.ui.NETEASE_SKELETON_DELAY_MS
@@ -253,12 +255,13 @@ class IrisR3UnitTest {
         assertEquals(0f, playerContentOffsetY(1f, 900f), 0f)
         assertEquals(0f, playerContentOffsetY(1.2f, 900f), 0f)
         assertEquals(900f, playerContentOffsetY(-.2f, 900f), 0f)
-        // R3-FIX7：落定前（p<.999）页面封面整块不绘制，只有飞行封面；落定后飞行封面临界关掉。
+        // R3-FIX7/8：落定前（p<1）页面封面整块不绘制，只有飞行封面；p=1 落定后飞行封面临界关掉。
         assertTrue(playerArtworkOnPage(1f, false))
         assertFalse(playerArtworkOnPage(.97f, false))
         assertFalse(playerArtworkOnPage(.995f, false))
         assertFalse(playerArtworkOnPage(.998f, false))
-        assertTrue(playerArtworkOnPage(.999f, false))
+        assertFalse(playerArtworkOnPage(.999f, false))
+        assertFalse(playerArtworkOnPage(.9999f, false))
         assertEquals(1f, playerFlightArtworkAlpha(.97f, false), 0f)
         assertEquals(0f, playerPageArtworkAlpha(.97f, false), 0f)
     }
@@ -447,7 +450,7 @@ class IrisR3UnitTest {
     @Test fun u25_singleArtworkInstanceAcrossExpandDragAndOverdrag() {
         // R3-FIX7：展开全程 + 收回起手拖拽 + 越界拖拽都只能有一个封面实例。
         for (dragging in listOf(false, true)) {
-            for (p in listOf(-.2f, 0f, .2f, .5f, .86f, .97f, .985f, .995f, .998f, .9989f)) {
+            for (p in listOf(-.2f, 0f, .2f, .5f, .86f, .97f, .985f, .995f, .998f, .9989f, .999f, .9999f)) {
                 assertFalse("p=$p dragging=$dragging", playerArtworkOnPage(p, dragging))
                 assertEquals(1f, playerFlightArtworkAlpha(p, dragging), 0f)
                 assertEquals(0f, playerPageArtworkAlpha(p, dragging), 0f)
@@ -462,8 +465,8 @@ class IrisR3UnitTest {
         assertTrue(playerArtworkOnPage(1.1f, false))
         assertEquals(0f, playerFlightArtworkAlpha(1f, false), 0f)
         assertEquals(1f, playerPageArtworkAlpha(1f, false), 0f)
-        // 与 PlayerSheet.transitioning 的落定门槛同一数值，避免两个阈值错开一帧。
-        assertEquals(0.999f, PLAYER_ARTWORK_SETTLE_P, 0f)
+        // R3-FIX8：阈值收紧到精确 1f，弹簧写入 1f 的落定帧飞行矩形与页面矩形零残差，禁止末帧跳变。
+        assertEquals(1f, PLAYER_ARTWORK_SETTLE_P, 0f)
         for (i in 0..200) {
             val p = i / 100f
             for (d in listOf(false, true)) {
@@ -473,5 +476,31 @@ class IrisR3UnitTest {
                 assertEquals(1f, f + g, 0f)
             }
         }
+    }
+
+    @Test fun u26_stablePlayerInsetsIgnoreBarVisibilityAndCutout() {
+        // R3-FIX8：布局安全区不能跟随可见性 insets 跳变：状态栏隐藏时仍有挖孔高度，显隐状态栏高度取最大。
+        assertEquals(72, stablePlayerTopInsetPx(72, 0))
+        assertEquals(40, stablePlayerTopInsetPx(0, 40))
+        assertEquals(72, stablePlayerTopInsetPx(72, 40))
+        assertEquals(40, stablePlayerTopInsetPx(40, 40))
+        assertEquals(0, stablePlayerTopInsetPx(-1, -2))
+        assertEquals(48, stablePlayerBottomInsetPx(48))
+        assertEquals(0, stablePlayerBottomInsetPx(-3))
+    }
+
+    @Test fun u27_artworkHandoffAtExactOneHasZeroGeometryResidual() {
+        // R3-FIX8：p=1 的飞行矩形必须与页面目标矩形完全重合，避免 .9999→1 仍有残余位移。
+        val mini = Rect(40f, 1040f, 166f, 1166f)
+        val full = Rect(0f, 216f, 580f, 796f)
+        val atOne = playerArtworkRect(1f, mini, full)
+        assertEquals(full.left, atOne.left, 0.01f)
+        assertEquals(full.top, atOne.top, 0.01f)
+        assertEquals(full.right, atOne.right, 0.01f)
+        assertEquals(full.bottom, atOne.bottom, 0.01f)
+        assertTrue(playerArtworkOnPage(1f, false))
+        assertFalse(playerArtworkOnPage(.9999f, false))
+        assertEquals(1f, playerPageArtworkAlpha(1f, false), 0f)
+        assertEquals(0f, playerFlightArtworkAlpha(1f, false), 0f)
     }
 }

@@ -174,8 +174,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.union
@@ -2230,12 +2232,24 @@ private fun FullCoverPlayerBody(
             // 下缘从标题上方一段开始柔和地渐变到底色（先量出下方标题+控件的实际高度来算）
             var videoAspect by remember(video) { mutableStateOf<Float?>(null) }
             var controlsPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-            val controlsHeight = with(LocalDensity.current) { controlsPx.toDp() }
-            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val safeDensity = LocalDensity.current
+            // R3-FIX8：布局安全区只读“忽略显隐”的稳定 insets，不跟随系统栏隐藏动画与延迟补回的挖孔 inset。
+            // 否则 statusBars 先 61px→0、落定帧又被 keepClearOfCutout 补回 61px，顶栏与封面位置会在末帧整体下跳。
+            val stableTopPx = stablePlayerTopInsetPx(
+                WindowInsets.statusBarsIgnoringVisibility.getTop(safeDensity),
+                WindowInsets.displayCutout.getTop(safeDensity),
+            )
+            val stableBottomPx = stablePlayerBottomInsetPx(
+                WindowInsets.navigationBarsIgnoringVisibility.getBottom(safeDensity),
+            )
+            val stableTop = with(safeDensity) { stableTopPx.toDp() }
+            val stableBottom = with(safeDensity) { stableBottomPx.toDp() }
+            val controlsHeight = with(safeDensity) { controlsPx.toDp() }
+            val navBottom = stableBottom
             val aspect = videoAspect ?: if (tallVideo) .75f else 1f
             // 标题区顶边（按实际量出的高度，单位 dp，不同分辨率、DPI 的屏幕自动适配）
             val controlsTop = if (controlsPx > 0) maxHeight - navBottom - controlsHeight else maxHeight * .55f
-            val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val statusTop = stableTop
             // 静态封面按原比例（正方形）铺满宽度、完整显示不裁切：底边尽量落在标题下方 72dp，
             // 屏幕高时整体往下放（最多放到顶栏下方），上方露出的部分是底色，封面上缘柔和地融进去
             val coverHeight = if (video != null) (maxWidth / aspect).coerceAtMost(maxHeight) else maxWidth
@@ -2257,7 +2271,7 @@ private fun FullCoverPlayerBody(
                 direction = rememberSkipDirection(state.playback.currentIndex, state.playback.mediaItemCount),
                 onLongPress = onCoverLongPress,
             )
-            Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+            Column(Modifier.fillMaxWidth().padding(top = stableTop)) {
                 PlayerTopBar(
                     eyebrow = when {
                         listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
@@ -2277,7 +2291,7 @@ private fun FullCoverPlayerBody(
                 }
             }
             Column(
-                Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 26.dp),
+                Modifier.fillMaxSize().padding(bottom = stableBottom).padding(horizontal = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Spacer(Modifier.weight(1f))
