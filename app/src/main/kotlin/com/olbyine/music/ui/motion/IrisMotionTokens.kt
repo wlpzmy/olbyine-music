@@ -74,6 +74,8 @@ internal const val HERO_ROW_START = 0.14f
 internal const val HERO_ROW_STAGGER = 0.015f
 internal const val HERO_ROW_SPAN = 0.32f
 internal const val HERO_ROW_RISE_DP = 12f
+/** R3-FIX4：整页浮现透明度跨度；p≥.55 后整页完全显现（不再有外层框/裁剪/缩放转场）。 */
+internal const val HERO_PAGE_ALPHA_SPAN = 0.55f
 internal const val HERO_CLIP_EPS = 0.9995f
 internal const val HERO_PAGE_COVER_DP = 112f
 internal const val OVERSCROLL_MAX_BOUNCE_DP = 106.7f

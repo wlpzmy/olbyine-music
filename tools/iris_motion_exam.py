@@ -43,9 +43,9 @@ def static_checks():
     add("A-12", "fun edge(" in c.get("Haptics.kt", "") and "onEdgeTick" in c.get("Overscroll.kt", ""), "Haptics.edge 与 Overscroll onEdgeTick 接线")
     add("A-13", "PlaylistHeroSpec" in c.get("PlaylistHeroMath.kt", "") and "PlaylistHeroHost" in c.get("PlaylistHeroHost.kt", ""), "Hero 数学/宿主文件存在")
     host = c.get("PlaylistHeroHost.kt", ""); online = c.get("OnlineUi.kt", ""); over = c.get("Overscroll.kt", "")
-    add("F-01", "alpha = heroChromeAlpha(p)" not in host and "alpha = 1f" in host and "LocalHeroProgress" in host
+    add("F-01", "alpha = heroChromeAlpha(p)" not in host and "alpha = heroPageAlpha(p)" in host and "LocalHeroProgress" in host
         and ("anchors?.header" in host or "anchors?.heroHeader" in host) and "heroCoverReveal" in host and "heroRowReveal" in host,
-        "R3-FIX：Hero Layer2 不做整页 alpha；封面用真实 header 锚点；逐元素显现 modifier 存在")
+        "R3-FIX4：Hero 取消外层整页框/裁剪/缩放，整页只做 heroPageAlpha 浮现；封面用真实 header 锚点；逐元素显现 modifier 存在")
     add("F-02", "heroChromeReveal" in online and "heroCoverReveal" in online and "heroRowReveal" in online
         and 'pageCoverAnchor("header")' in online,
         "R3-FIX：详情页接入 chrome/row/cover 分层显现与 112dp 封面锚点")
@@ -68,11 +68,12 @@ def static_checks():
         and "heroCoverReveal().pageCoverAnchor(\"header\")" in kuwo and "heroChromeReveal()" in kuwo and "heroRowReveal(index)" in kuwo,
         "R3-FIX2：洛雪卡片记录起点并接入 Hero/元素揭示，修复无卡片动效")
     phm = c.get("PlaylistHeroMath.kt", ""); ch = c.get("CoverHandoff.kt", ""); vm = c.get("MainViewModel.kt", ""); nx = c.get("NeteaseExplore.kt", "")
-    add("F-08", "heroContentScale(rect, host)" in host and "heroScaledCoverRect(panel, targetLocal, host)" in host
-        and "LocalHeroPageRoot provides pageRoot" in host and "anchors?.heroHeader" in host
-        and "recordHeroLocal" in ch and "localPositionOf(anchor, Offset.Zero)" in ch
-        and "fun heroContentScale(" in phm and "fun heroScaledCoverRect(" in phm and "scaleX = s" in host,
-        "R3-FIX3：Hero 内容随面板等比缩放 + 页面局部锚点 + 飞行封面锁定缩放后的页头封面（消除重叠/跳位）")
+    add("F-08", "panelShapeBg" not in host and "panelShapeContent" not in host and "heroPanelRect" not in host
+        and "scaleX = s" not in host and "heroScaledCoverRect" not in host and "clip = false" not in host
+        and "fun heroPageAlpha(" in phm and "HERO_PAGE_ALPHA_SPAN = 0.55f" in toks
+        and "alpha = heroPageAlpha(p)" in host and "lerpRect(coverOrigin, targetLocal, travel)" in host
+        and "anchors?.heroHeader" in host and "recordHeroLocal" in ch,
+        "R3-FIX4：取消外层整页框/裁剪/缩放（无 panelShape/heroPanelRect/scaleX=s）；整页只做 heroPageAlpha 浮现，飞行封面直达页头锚点")
     add("F-09", "NETEASE_SKELETON_DELAY_MS = 420L" in online and "delay(NETEASE_SKELETON_DELAY_MS)" in online
         and "animateFloatAsState" in online and "skeletonRows(10, compact = true)" not in online
         and "?param=200y200" not in online and "headerCover?.let { \"$it?param=500y500\" }" in online

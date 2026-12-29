@@ -66,21 +66,18 @@ class IrisR3UnitTest {
     }
 
     @Test fun u06_heroMath() {
-        val card = Rect(100f, 200f, 400f, 500f)
-        val host = Rect(0f, 0f, 1080f, 1920f)
-        val r0 = heroPanelRect(0f, card, host)
-        val r1 = heroPanelRect(1f, card, host)
-        assertTrue(abs(r0.left - card.left) < 1f && abs(r0.bottom - card.bottom) < 1f)
-        assertTrue(abs(r1.right - host.right) < 1f && abs(r1.bottom - host.bottom) < 1f)
-        var prev = r0
-        for (i in 1..20) {
-            val r = heroPanelRect(i / 20f, card, host)
-            assertTrue(r.left <= prev.left + 1e-3f && r.top <= prev.top + 1e-3f)
-            assertTrue(r.right >= prev.right - 1e-3f && r.bottom >= prev.bottom - 1e-3f)
-            prev = r
+        // R3-FIX4：不再有整页面板矩形/缩放，整页只按 heroPageAlpha 丝滑浮现。
+        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
+        assertTrue(heroPageAlpha(.2f) in .25f.. .35f)
+        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
+        assertEquals(1f, heroPageAlpha(1f), 1e-6f)
+        var prevA = 0f
+        for (i in 1..100) {
+            val a = heroPageAlpha(i / 100f)
+            assertTrue(a >= prevA - 1e-6f)
+            assertTrue(a - prevA <= .04f)
+            prevA = a
         }
-        assertEquals(16f, heroPanelCornerPx(0f, 1f), 1e-4f)
-        assertEquals(0f, heroPanelCornerPx(1f, 1f), 1e-4f)
         assertTrue(heroRowAlpha(0f, 0) <= .01f)
         assertTrue(heroRowAlpha(.25f, 0) in .05f.. .35f)
         assertTrue(heroRowAlpha(.6f, 0) >= .5f)
@@ -261,36 +258,16 @@ class IrisR3UnitTest {
         PlaylistOriginCache.clear()
     }
 
-    @Test fun u18_heroContentScalesWithPanelAndCoverLocksToScaledTarget() {
-        // R3-FIX3：Layer2 整页按“面板宽/宿主宽”等比缩放，不再把最终版式硬裁进面板。
-        val host = Rect(0f, 0f, 580f, 1280f)
-        val card = Rect(24f, 300f, 186f, 462f)
+    @Test fun u18_heroHasNoOuterFrameAndPageFadesIn() {
+        // R3-FIX4：取消外层整页框/裁剪/缩放；整页只做透明度浮现，封面只做一段连续飞行，
+        // .86 后锁在页头封面最终位置，与 heroCoverReveal 同点交接。
         val coverOrigin = Rect(24f, 300f, 162f, 438f)
         val targetLocal = Rect(20f, 84f, 132f, 196f)
-        val p0 = heroPanelRect(0f, card, host)
-        val p1 = heroPanelRect(1f, card, host)
-        assertEquals(card.width / host.width, heroContentScale(p0, host), 1e-5f)
-        assertEquals(1f, heroContentScale(p1, host), 1e-5f)
-        for (i in 0..100) {
-            val p = i / 100f
-            val panel = heroPanelRect(p, card, host)
-            val s = heroContentScale(panel, host)
-            assertTrue(s > 0f && s <= 1.0001f)
-            assertEquals(panel.width, host.width * s, .02f)
-            val scaled = heroScaledCoverRect(panel, targetLocal, host)
-            assertEquals(panel.left + targetLocal.left * s, scaled.left, .02f)
-            assertEquals(panel.top + targetLocal.top * s, scaled.top, .02f)
-            assertEquals(panel.left + targetLocal.right * s, scaled.right, .02f)
-            assertEquals(panel.top + targetLocal.bottom * s, scaled.bottom, .02f)
-            assertTrue(scaled.left >= panel.left - .01f && scaled.right <= panel.right + .01f)
-        }
-        // 飞行封面全程逐帧连续（1% 步长无突跳），且 .86 之后精确锁在缩放后的页面封面上。
         fun flight(p: Float): Rect {
-            val panel = heroPanelRect(p, card, host)
-            val targetNow = heroScaledCoverRect(panel, targetLocal, host)
             val travel = smoothstep((p / SHEET_HANDOFF_START).coerceIn(0f, 1f))
-            return lerpRect(coverOrigin, targetNow, travel)
+            return lerpRect(coverOrigin, targetLocal, travel)
         }
+        assertEquals(coverOrigin, flight(0f))
         var prev = flight(0f)
         var maxStep = 0f
         for (i in 1..100) {
@@ -301,9 +278,11 @@ class IrisR3UnitTest {
             prev = cur
         }
         assertTrue(maxStep > 0.1f)
-        val locked = flight(1f)
-        val handoff = heroScaledCoverRect(heroPanelRect(.86f, card, host), targetLocal, host)
-        assertTrue(locked.left <= handoff.left + .01f && locked.right >= handoff.right - .01f)
+        assertEquals(targetLocal, flight(SHEET_HANDOFF_START))
+        assertEquals(targetLocal, flight(1f))
+        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
+        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
+        assertEquals(1f, heroPageAlpha(1f), 1e-6f)
         assertTrue(heroCoverAlpha(.86f) == 1f)
         assertTrue(heroCoverAlpha(.9995f) <= .001f)
     }

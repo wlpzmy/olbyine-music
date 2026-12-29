@@ -55,36 +55,12 @@ internal fun smoothstep(x: Float): Float {
 internal fun smoothstep(x: Float, edge0: Float, edge1: Float): Float =
     smoothstep((x - edge0) / (edge1 - edge0))
 
-internal fun heroPanelRect(p: Float, card: Rect, host: Rect): Rect {
-    val q = p.coerceIn(0f, 1f)
-    return Rect(
-        left = card.left + (host.left - card.left) * q,
-        top = card.top + (host.top - card.top) * q,
-        right = card.right + (host.right - card.right) * q,
-        bottom = card.bottom + (host.bottom - card.bottom) * q,
-    )
-}
-
-internal fun heroPanelCornerPx(p: Float, density: Float): Float =
-    (HERO_CORNER_START_DP * density) * (1f - p.coerceIn(0f, 1f))
-
 /**
- * R3-FIX3：Layer2 不再用“整页原尺寸裁剪进面板”（会把右/下内容直接切掉、看起来重叠跳位），
- * 而是按面板宽度 / 页面宽度整体等比缩放，并在面板左上角对齐，页面内容与背景一起从卡片放大到全屏。
+ * R3-FIX4：取消外层整页框转场后，整页内容只做透明度浮现：p=0→[HERO_PAGE_ALPHA_SPAN] 由 0 平滑到 1，
+ * 之后保持 1，不再随面板矩形裁剪/缩放/平移。
  */
-internal fun heroContentScale(panel: Rect, host: Rect): Float =
-    (panel.width / host.width.coerceAtLeast(1f)).coerceAtLeast(.0001f)
-
-/** R3-FIX3：页面局部坐标里的页头封面，按当前面板缩放后的屏幕矩形；飞行封面在 .86→1 与页面封面同点交接。 */
-internal fun heroScaledCoverRect(panel: Rect, targetLocal: Rect, host: Rect): Rect {
-    val s = heroContentScale(panel, host)
-    return Rect(
-        left = panel.left + targetLocal.left * s,
-        top = panel.top + targetLocal.top * s,
-        right = panel.left + targetLocal.right * s,
-        bottom = panel.top + targetLocal.bottom * s,
-    )
-}
+internal fun heroPageAlpha(p: Float): Float =
+    smoothstep(p.coerceIn(0f, 1f) / HERO_PAGE_ALPHA_SPAN)
 
 internal fun heroCoverCornerPx(p: Float, density: Float): Float {
     val q = p.coerceIn(0f, 1f)
