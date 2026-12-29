@@ -1,5 +1,7 @@
 package com.olbyine.music.ui
 
+import androidx.compose.ui.graphics.RectangleShape
+
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
@@ -16,6 +18,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -39,11 +42,14 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.ui.motion.CoverAnchorState
+import com.olbyine.music.ui.motion.LocalCoverAnchors
+import com.olbyine.music.ui.motion.PlaylistHeroHost
+import com.olbyine.music.ui.motion.PlaylistHeroSpec
+import com.olbyine.music.ui.motion.PAGE_PARALLAX
+import com.olbyine.music.ui.motion.SCRIM_ALPHA
 import com.olbyine.music.ui.motion.MotionTelemetry
-import com.olbyine.music.ui.motion.SharedCoverOverlay
 import com.olbyine.music.ui.motion.SilkTuning
 import com.olbyine.music.ui.motion.LocalPageTransitioning
-import com.olbyine.music.ui.motion.visualEnvelope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -96,6 +102,7 @@ internal class PageEntry<T>(
     val rect: androidx.compose.ui.geometry.Rect? = null,
     opened: Boolean = false,
     val coverUrl: String? = null,
+    val heroSpec: PlaylistHeroSpec? = null,
 ) {
     val id = nextPageId++
     val progress = Animatable(if (opened) 1f else 0f)
@@ -120,6 +127,17 @@ internal class PageStackState<T : Any> {
         if (top == route) return
         val rect = AppTouchOrigin.recentBounds()
         entries += PageEntry(route, AppTouchOrigin.last.takeIf { it.isSpecified }, rect, coverUrl = coverUrl)
+    }
+
+    fun pushFromHero(route: T, spec: PlaylistHeroSpec) {
+        if (top == route) return
+        entries += PageEntry(
+            route = route,
+            origin = spec.cardRect.center,
+            rect = spec.cardRect,
+            coverUrl = spec.coverUrl,
+            heroSpec = spec,
+        )
     }
 
     /** 页面重新进入组合时，把原本就开着的子页面直接放回去：已经是打开状态，不再从卡片放大播一遍打开动画。 */
@@ -180,7 +198,11 @@ internal fun <T : Any> PageStack(
                 Modifier.fillMaxSize()
                     .graphicsLayer {
                         val t = baseLayerT.reset()
-                        if (!reduceMotion) sinkBack(t, coverAbove(-1), pivotAbove(-1, density), w, h)
+                        if (!reduceMotion) {
+                            val cover = coverAbove(-1)
+                            t.x += -PAGE_PARALLAX * w * cover
+                            sinkBack(t, cover, pivotAbove(-1, density), w, h)
+                        }
                         place(t)
                     },
             ) { base() }
@@ -189,12 +211,16 @@ internal fun <T : Any> PageStack(
                 Modifier.matchParentSize()
                     .graphicsLayer {
                         val t = baseMaskT.reset()
-                        if (!reduceMotion) sinkBack(t, coverAbove(-1), pivotAbove(-1, density), w, h)
+                        if (!reduceMotion) {
+                            val cover = coverAbove(-1)
+                            t.x += -PAGE_PARALLAX * w * cover
+                            sinkBack(t, cover, pivotAbove(-1, density), w, h)
+                        }
                         place(t)
                     }
                     .drawBehind {
                         val cover = coverAbove(-1)
-                        if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
+                        if (cover > 0f) drawRect(Color.Black.copy(alpha = SCRIM_ALPHA * cover))
                     },
             )
             }
@@ -202,7 +228,7 @@ internal fun <T : Any> PageStack(
             Box(
                 Modifier.fillMaxSize().drawBehind {
                     val cover = coverAbove(-1)
-                    if (cover > 0f) drawRect(Color.Black.copy(alpha = .2f * cover))
+                    if (cover > 0f) drawRect(Color.Black.copy(alpha = SCRIM_ALPHA * cover))
                 },
             )
         }
@@ -210,9 +236,7 @@ internal fun <T : Any> PageStack(
             key(entry.id) {
                 val entryTransition = remember { derivedStateOf { entry.leaving || entry.progress.value < 0.999f } }
                 val contentT = remember { LayerTransform() }
-                val contentReveal = remember(entry.id) { RevealShape() }
                 val maskT = remember { LayerTransform() }
-                val maskReveal = remember(entry.id) { RevealShape() }
                 val coverAnchors = remember { CoverAnchorState() }
                 LaunchedEffect(entry.leaving) {
                     if (entry.leaving) {
@@ -224,7 +248,11 @@ internal fun <T : Any> PageStack(
                     }
                 }
                 val buried = index < entries.size - 2 && !entry.leaving
-                CompositionLocalProvider(LocalPageTransitionActive provides entryTransition) {
+                val pageSlot = remember(entry.id) { movableContentOf { page(entry.route) } }
+                CompositionLocalProvider(
+                    LocalPageTransitionActive provides entryTransition,
+                    LocalCoverAnchors provides coverAnchors,
+                ) {
                 Box(
                     Modifier.fillMaxSize()
                         .graphicsLayer {
@@ -233,11 +261,21 @@ internal fun <T : Any> PageStack(
                                 alpha = 0f
                                 return@graphicsLayer
                             }
-                            val t = pageTransform(entry, w, h, position, reduceMotion, contentT.reset(), contentReveal)
+                            if (entry.heroSpec != null) {
+                                alpha = 1f
+                                return@graphicsLayer
+                            }
+                            val t = pageTransform(entry, w, h, position, reduceMotion, contentT.reset())
                             if (!reduceMotion) sinkBack(t, coverAbove(index), pivotAbove(index, density), w, h)
                             place(t)
                         },
-                ) { page(entry.route) }
+                ) {
+                    if (entry.heroSpec != null && !reduceMotion) {
+                        PlaylistHeroHost(entry.heroSpec, entry.progress.value) { pageSlot() }
+                    } else {
+                        pageSlot()
+                    }
+                }
                 // 遮罩独立成同父兄弟 Box：buried 判定与内容层一致，避免多盖一层造成视觉偏差
                 Box(
                     Modifier.matchParentSize()
@@ -246,23 +284,15 @@ internal fun <T : Any> PageStack(
                                 alpha = 0f
                                 return@graphicsLayer
                             }
-                            val t = pageTransform(entry, w, h, position, reduceMotion, maskT.reset(), maskReveal)
+                            val t = pageTransform(entry, w, h, position, reduceMotion, maskT.reset())
                             if (!reduceMotion) sinkBack(t, coverAbove(index), pivotAbove(index, density), w, h)
                             place(t)
                         }
                         .drawBehind {
                             val cover = coverAbove(index)
-                            if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
+                            if (cover > 0f) drawRect(Color.Black.copy(alpha = SCRIM_ALPHA * cover))
                         },
                 )
-                if (SilkTuning.PAGE_TRANSITION_MODE == "WINDOW" && entry.coverUrl != null) {
-                    SharedCoverOverlay(
-                        state = coverAnchors,
-                        progress = entry.progress.value,
-                        preferHeader = entry.leaving,
-                        cornerPx = 0f,
-                    ) {}
-                }
                 }
             }
         }
@@ -318,91 +348,24 @@ private fun <T> GraphicsLayerScope.pageTransform(
     position: Offset,
     reduceMotion: Boolean,
     t: LayerTransform,
-    reveal: RevealShape?,
 ): LayerTransform {
-    val rawP = entry.progress.value
-    val p = motionVisualProgress(rawP)
+    val p = entry.progress.value.coerceIn(0f, 1f)
     t.reset()
     if (reduceMotion) {
         alpha = p
         return t
     }
-    val g = entry.gesture
+    // Non-card routes: Iris horizontal page stack. Entering page slides from the right; base shifts left 30%.
     val towardEdge = if (entry.edge == BackEventCompat.EDGE_LEFT) 1f else -1f
-    val card = entry.rect?.translate(-position.x, -position.y)
-    val point = entry.origin?.let { it - position }
-    if (card != null || point != null) {
-        val window: androidx.compose.ui.geometry.Rect
-        val centre: Offset
-        val startRadius: Float
-        if (card != null) {
-            val left = card.left * (1f - p)
-            val top = card.top * (1f - p)
-            val width = (card.width + (w - card.width) * p).coerceAtLeast(1f)
-            val height = (card.height + (h - card.height) * p).coerceAtLeast(1f)
-            val s = maxOf(width / w, height / h)
-            val clipWidth = width / s
-            val cropX = (w - clipWidth) / 2f
-            t.scale = s
-            t.x = left - cropX * s
-            t.y = top
-            window = androidx.compose.ui.geometry.Rect(cropX, 0f, cropX + clipWidth, height / s)
-            centre = Offset(left + width / 2f, top + height / 2f)
-            startRadius = if (card.width > w * .6f) 0f else 12f * density
-        } else {
-            val at = point!!
-            val s = .94f + .06f * p
-            t.scale = s
-            t.x = at.x * (1f - s)
-            t.y = at.y * (1f - s)
-            val box = androidx.compose.ui.geometry.Rect(at, 32f * density)
-            window = androidx.compose.ui.geometry.Rect(
-                box.left * (1f - p),
-                box.top * (1f - p),
-                box.right + (w - box.right) * p,
-                box.bottom + (h - box.bottom) * p,
-            )
-            centre = Offset(t.x + window.center.x * s, t.y + window.center.y * s)
-            startRadius = 20f * density
-        }
-        val pull = g * p
-        if (pull > 0f) {
-            t.scaleAbout(1f - .1f * pull, centre.x, centre.y)
-            t.x += towardEdge * w * .04f * pull
-        }
-        if (card != null && SilkTuning.PAGE_TRANSITION_MODE == "WINDOW") {
-            // M1：窗口裁剪一体转场——内容保持终位（scale 1 / translation 0），仅裁剪窗口从卡片扩到全屏
-            val wp = if (SilkTuning.VISUAL_ENVELOPE) visualEnvelope(entry.progress.value, 0.0f, 0.95f) else entry.progress.value.coerceIn(0f, 1f)
-            val l = card.left * (1f - wp)
-            val top = card.top * (1f - wp)
-            val r = card.right + (w - card.right) * wp
-            val b = card.bottom + (h - card.bottom) * wp
-            scaleX = 1f
-            translationX = 0f
-            t.scale = 1f
-            t.x = 0f
-            t.y = 0f
-            reveal?.update(l, top, r, b, (12f * density) * (1f - wp))
-            if (reveal != null) shape = reveal
-            clip = p < .999f || pull > 0f
-            alpha = pageRevealAlpha(p)
-            return t
-        }
-        val screenRadius = startRadius * (1f - p) + 28f * density * pull
-        reveal?.update(window.left, window.top, window.right, window.bottom, screenRadius / t.scale)
-        if (reveal != null) shape = reveal
-        clip = p < .999f || pull > 0f
-        alpha = pageRevealAlpha(p)
-        return t
-    }
-    t.x = (1f - p) * w
+    val g = entry.gesture
+    var x = (1f - p) * w
     if (g > 0f) {
-        t.scaleAbout(1f - .1f * g, t.x + w / 2f, h / 2f)
-        t.x += towardEdge * w * .05f * g
-        reveal?.update(0f, 0f, w, h, 30f * g)
-        shape = reveal ?: RoundedCornerShape((30f * g).dp)
-        clip = true
+        x += towardEdge * w * .05f * g
     }
+    translationX = x
+    alpha = 1f
+    clip = false
+    shape = RectangleShape
     return t
 }
 
@@ -414,27 +377,4 @@ private fun sinkBack(t: LayerTransform, cover: Float, pivot: Offset?, w: Float, 
         t.scaleAbout(1f - .05f * cover, w / 2f, h / 2f)
         t.x -= w * .03f * cover
     }
-}
-
-private class RevealShape : androidx.compose.ui.graphics.Shape {
-    var l: Float = 0f
-    var t: Float = 0f
-    var r: Float = 0f
-    var b: Float = 0f
-    var radius: Float = 0f
-
-    fun update(l: Float, t: Float, r: Float, b: Float, radius: Float) {
-        this.l = l
-        this.t = t
-        this.r = r
-        this.b = b
-        this.radius = radius
-    }
-
-    fun reset() {
-        l = 0f; t = 0f; r = 0f; b = 0f; radius = 0f
-    }
-
-    override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density) =
-        androidx.compose.ui.graphics.Outline.Rounded(androidx.compose.ui.geometry.RoundRect(l, t, r.coerceAtLeast(l + 1f), b.coerceAtLeast(t + 1f), androidx.compose.ui.geometry.CornerRadius(radius)))
 }

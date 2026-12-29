@@ -1,0 +1,212 @@
+package com.olbyine.music.ui.motion
+
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import com.olbyine.music.ui.artworkMicroBounceScale
+import com.olbyine.music.ui.playerContentAlpha
+import com.olbyine.music.ui.playerArtworkHandoff
+import com.olbyine.music.ui.playerPanelRect
+import com.olbyine.music.ui.sheetReleaseCloseMixed
+import com.olbyine.music.ui.sheetReleaseClose
+import com.olbyine.music.ui.playerSheetDragProgress
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class IrisR3UnitTest {
+    @Test fun u04_tokensAndSprings() {
+        assertEquals(503.55f, irisPagePush().stiffness, .5f)
+        assertEquals(322.27f, irisPagePop().stiffness, .5f)
+        assertEquals(410.81f, irisPageGesture().stiffness, .5f)
+        assertEquals(1f, PAGE_DAMPING, 0f)
+        assertEquals(.0002f, PAGE_VISIBILITY, 0f)
+        assertEquals(196f, irisSheetOpen().stiffness, .2f)
+        assertEquals(272f, irisSheetClose().stiffness, .2f)
+        assertEquals(169f, irisSheetReturn().stiffness, .2f)
+        assertEquals(1.2f, SHEET_RETURN_DAMPING, 0f)
+        assertEquals(72f, SHEET_OVERDRAG_LIMIT_DP, 0f)
+        assertEquals(.55f, SHEET_OVERDRAG_COEFF, 0f)
+        assertEquals(.30f, PAGE_PARALLAX, 0f)
+        assertEquals(.5f, SCRIM_ALPHA, 0f)
+        assertEquals(185, SCRIM_DURATION_MS)
+        assertEquals(30, SCRIM_DELAY_MS)
+        assertEquals(1f, irisPagePush().dampingRatio, 0f)
+        assertEquals(.0002f, irisPagePush().visibilityThreshold, 0f)
+    }
+
+    @Test fun u05_flingFactorsAndPlan() {
+        assertEquals(1f, flingDistanceFactor(2000f), 1e-6f)
+        assertEquals(.8f, flingDistanceFactor(6000f), 1e-6f)
+        assertEquals(.8f, flingDistanceFactor(10000f), 1e-6f)
+        assertEquals(.4f, flingDistanceFactor(20000f), 1e-6f)
+        assertEquals(1.3f, flingDurationFactor(1500f), 1e-6f)
+        assertEquals(.8f, flingDurationFactor(6000f), 1e-6f)
+        assertEquals(.8f, flingDurationFactor(10000f), 1e-6f)
+        assertEquals(1.175f, flingDurationFactor(3000f), 1e-5f)
+        assertEquals(.5f, flingDurationFactor(20000f), 1e-6f)
+        val p1500 = computeFlingPlan(1500, 60f)
+        val p3000 = computeFlingPlan(3000, 60f)
+        val p9000 = computeFlingPlan(9000, 60f)
+        assertTrue(p9000.distancePx < p3000.distancePx * 2.6f)
+        assertTrue(p3000.distancePx > p1500.distancePx * 1.3f)
+        val p60 = computeFlingPlan(3000, 60f)
+        val p185 = computeFlingPlan(3000, 185f)
+        assertTrue(abs(p60.distancePx - p185.distancePx) / p60.distancePx <= .02f)
+        val s = p9000.at(50f, 0.0)
+        val hit = p9000.hitEnd(50f)
+        assertTrue(hit.speed >= 0f)
+        if (s.speed > 1f) assertTrue(abs(hit.speed - s.speed) <= s.speed * .05f + 1f)
+    }
+
+    @Test fun u06_heroMath() {
+        val card = Rect(100f, 200f, 400f, 500f)
+        val host = Rect(0f, 0f, 1080f, 1920f)
+        val r0 = heroPanelRect(0f, card, host)
+        val r1 = heroPanelRect(1f, card, host)
+        assertTrue(abs(r0.left - card.left) < 1f && abs(r0.bottom - card.bottom) < 1f)
+        assertTrue(abs(r1.right - host.right) < 1f && abs(r1.bottom - host.bottom) < 1f)
+        var prev = r0
+        for (i in 1..20) {
+            val r = heroPanelRect(i / 20f, card, host)
+            assertTrue(r.left <= prev.left + 1e-3f && r.top <= prev.top + 1e-3f)
+            assertTrue(r.right >= prev.right - 1e-3f && r.bottom >= prev.bottom - 1e-3f)
+            prev = r
+        }
+        assertEquals(16f, heroPanelCornerPx(0f, 1f), 1e-4f)
+        assertEquals(0f, heroPanelCornerPx(1f, 1f), 1e-4f)
+        assertTrue(heroRowAlpha(0f, 0) <= .01f)
+        assertTrue(heroRowAlpha(.25f, 0) in .05f.. .35f)
+        assertTrue(heroRowAlpha(.6f, 0) >= .5f)
+        assertEquals(1f, heroRowAlpha(1f, 0), 1e-5f)
+        assertTrue(heroRowTranslationY(.5f, 3, 3f) <= 12f * 3f)
+        assertEquals(0f, heroRowTranslationY(1f, 3, 3f), 1e-5f)
+        assertEquals(0f, heroHandoff(.86f), 1e-6f)
+        assertEquals(1f, heroHandoff(1f), 1e-6f)
+        assertEquals(0f, smoothstep(-1f), 0f)
+        assertEquals(1f, smoothstep(2f), 1f)
+        assertEquals(.5f, smoothstep(.5f), 1e-5f)
+    }
+
+    @Test fun u07_originWhitelist() {
+        val anchors = CoverAnchorState()
+        anchors.record("card", Rect(1f, 2f, 3f, 4f))
+        anchors.record("bogus", Rect(9f, 9f, 9f, 9f))
+        assertEquals(Rect(1f, 2f, 3f, 4f), anchors.card)
+        assertEquals(null, anchors.header)
+        anchors.record("header", Rect(5f, 6f, 7f, 8f))
+        assertEquals(Rect(5f, 6f, 7f, 8f), anchors.resolve(preferHeader = true))
+        assertEquals(Rect(1f, 2f, 3f, 4f), anchors.resolve(preferHeader = false))
+        assertNull(anchors.page)
+    }
+
+    @Test fun u08_playerMath() {
+        assertEquals(0f, playerContentAlpha(0f), 1e-6f)
+        assertEquals(0f, playerContentAlpha(.12f), 1e-5f)
+        assertTrue(playerContentAlpha(.29f) in .45f.. .55f)
+        assertEquals(1f, playerContentAlpha(.46f), 1e-5f)
+        var prevA = playerContentAlpha(0f)
+        for (i in 1..60) {
+            val a = playerContentAlpha(i / 60f)
+            assertTrue(a - prevA <= .1f + 1e-4f)
+            prevA = a
+        }
+        for (i in 0..100) {
+            val p = i / 100f
+            val h = playerArtworkHandoff(p)
+            assertEquals(1f, h + (1f - h), 1e-6f)
+            assertTrue(h in 0f..1.0001f)
+        }
+        assertEquals(0f, playerArtworkHandoff(.86f), 1e-5f)
+        assertEquals(1f, playerArtworkHandoff(1f), 1e-5f)
+        val mini = Rect(40f, 1500f, 1040f, 1760f)
+        val full = playerPanelRect(1f, mini, 1080f, 1920f)
+        assertEquals(0f, full.left, 1e-3f)
+        assertEquals(0f, full.top, 1e-3f)
+        assertEquals(1080f, full.right, 1e-3f)
+        assertEquals(1920f, full.bottom, 1e-3f)
+        val panel0 = playerPanelRect(0f, mini, 1080f, 1920f)
+        assertEquals(mini, panel0)
+    }
+
+    @Test fun u11_overdragAndBounce() {
+        val z = playerOverdragLayers(100f, 3f, dragging = false, raw = 1.5f)
+        assertEquals(0f, z.backgroundPx, 0f)
+        val one = playerOverdragLayers(100f, 3f, dragging = true, raw = 1.0f)
+        assertEquals(0f, one.backgroundPx, 0f)
+        val l = playerOverdragLayers(180f, 3f, dragging = true, raw = 1.5f)
+        assertEquals(12f, l.backgroundPx / 3f, 1e-3f)
+        assertEquals(18f, l.contentPx / 3f, 1e-3f)
+        assertEquals(32f, l.artworkPx / 3f, 1e-3f)
+        assertEquals(.25f, PLAYER_OVERDRAG_BG_GAIN, 0f)
+        assertEquals(.55f, PLAYER_OVERDRAG_CONTENT_GAIN, 0f)
+        assertEquals(1f, PLAYER_OVERDRAG_ARTWORK_GAIN, 0f)
+        assertEquals(1f, artworkMicroBounceScale(0f), 0f)
+        assertEquals(1f, artworkMicroBounceScale(.6f), 0f)
+        assertEquals(1f, artworkMicroBounceScale(.2f, reduceMotion = true), 0f)
+        assertEquals(1f, artworkMicroBounceScale(.2f, enabled = false), 0f)
+        var peak = 1f
+        for (i in 1..100) {
+            val s = artworkMicroBounceScale(i / 1000f)
+            if (s > peak) peak = s
+            assertTrue(s <= 1.0151f && s >= .999f)
+        }
+        assertTrue(peak >= 1.003f && peak <= 1.0151f)
+    }
+
+    @Test fun u10_sheetReleaseMixed() {
+        assertTrue(sheetReleaseClose(.4999f))
+        assertFalse(sheetReleaseClose(.5f))
+        assertFalse(sheetReleaseCloseMixed(1.05f, 2000f, 3f))
+        assertTrue(sheetReleaseCloseMixed(.9f, 2200f, 3f))
+        assertFalse(sheetReleaseCloseMixed(.55f, -2200f, 3f))
+        assertTrue(sheetReleaseCloseMixed(.4f, 0f, 3f))
+        val p = playerSheetDragProgress(1f, -300f, 18f, 1500f, 216f)
+        assertTrue(p > 1.05f && p < 1.4f)
+        assertTrue(abs(SHEET_OVERDRAG_LIMIT_DP - 72f) < 1e-4f)
+        assertEquals(1.0066f, playerSheetDragProgress(1f, 0f, 18f, 1500f), .001f)
+    }
+
+    @Test fun u12_exposeColorAndCache() {
+        assertNull(exposeColorFrom(IntArray(0), true, Color.Black))
+        assertNull(exposeColorFrom(intArrayOf(0xFF050505.toInt(), 0xFFFAFAFA.toInt()), true, Color.Black))
+        val pixels = IntArray(64) { 0xFF3366CC.toInt() }
+        val darkBg = Color(0.05f, 0.05f, 0.06f)
+        val c1 = exposeColorFrom(pixels, true, darkBg)
+        val c2 = exposeColorFrom(pixels, true, darkBg)
+        assertNotNull(c1)
+        assertEquals(c1, c2)
+        assertTrue(c1!!.alpha == 1f)
+        val l = (maxOf(c1.red, c1.green, c1.blue) + minOf(c1.red, c1.green, c1.blue)) / 2f
+        assertTrue(l in .09f.. .24f)
+        val light = exposeColorFrom(pixels, false, Color(0.95f, 0.95f, 0.95f))
+        assertNotNull(light)
+        val l2 = (maxOf(light!!.red, light.green, light.blue) + minOf(light.red, light.green, light.blue)) / 2f
+        assertTrue(l2 in .80f.. .94f)
+        val cache = ExposeColorCache(limit = 2)
+        cache.put("a", Color.Red); cache.put("b", Color.Green); cache.put("c", Color.Blue)
+        assertEquals(Color.Blue, cache.get("c")); assertEquals(null, cache.get("a"))
+    }
+
+    @Test fun u13_touchMotionMath() {
+        assertEquals(.8886f, TouchMotionMath.pressedScale(40f, 40f, 1f), .005f)
+        assertEquals(.9095f, TouchMotionMath.pressedScale(56f, 56f, 1f), .005f)
+        assertEquals(.946f, TouchMotionMath.pressedScale(92f, 92f, 1f), .005f)
+        assertEquals(.97f, TouchMotionMath.pressedScale(160f, 160f, 1f), .03f)
+        assertTrue(TouchMotionMath.usesWideSprings(328f, 56f))
+        assertFalse(TouchMotionMath.usesWideSprings(56f, 56f))
+        val t = TouchMotionMath.translation(1e9f, 1f)
+        assertTrue(abs(t - 28f) <= .05f)
+        val (sx, sy) = TouchMotionMath.deform(80f, 20f, 80f, 60f, 1f)
+        assertTrue(sx <= 1.2f && sx * sy in .98f..1.02f)
+        assertEquals(.65f, TouchMotionDefaults.HandUpSmall.bounce, 1e-5f)
+        assertEquals(.42f, TouchMotionDefaults.HandUpSmall.duration, 1e-5f)
+        assertEquals(.65f, TouchMotionDefaults.HandUpLarge.bounce, 1e-5f)
+        assertEquals(.45f, TouchMotionDefaults.HandUpLarge.duration, 1e-5f)
+        assertEquals(1f, TouchSpring(0f, .25f).dampingRatio, 0f)
+        assertEquals(.35f, TouchSpring(.65f, .42f).dampingRatio, 1e-5f)
+    }
+}

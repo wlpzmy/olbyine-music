@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Iris R3 大版本动效考卷：static 静态检查 + unit JUnit XML 汇总 + judge 合并判定。"""
+import argparse, json, os, re, sys, glob, xml.etree.ElementTree as ET
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "app/src/main/kotlin/com/olbyine/music")
+MOTION = os.path.join(SRC, "ui/motion")
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f: return f.read()
+    except OSError: return ""
+
+def corpus():
+    out = {}
+    for base, _, files in os.walk(SRC):
+        for fn in files:
+            if fn.endswith(".kt"): out[fn] = read(os.path.join(base, fn))
+    return out
+
+def static_checks():
+    c = corpus(); all_text = "\n".join(c.values())
+    checks = []
+    def add(cid, ok, detail): checks.append({"id": cid, "status": "PASS" if ok else "FAIL", "detail": detail})
+    add("A-01", all(os.path.exists(os.path.join(MOTION, f)) is False for f in ["OverscrollLayers.kt","ContentOverscroll.kt","VisualEnvelope.kt"]) and "LayeredOverscroll" not in all_text and "ContentOverscroll" not in all_text,
+        "分层/包络文件已删除且无 LayeredOverscroll/ContentOverscroll 引用")
+    toks = c.get("IrisMotionTokens.kt", "")
+    need = ["PAGE_PUSH_RESPONSE","PAGE_POP_RESPONSE","PAGE_GESTURE_RESPONSE","PAGE_PARALLAX","SCRIM_ALPHA","SHEET_OPEN_STIFFNESS","SHEET_CLOSE_STIFFNESS","SHEET_RETURN_STIFFNESS","SHEET_RETURN_DAMPING","SHEET_OVERDRAG_LIMIT_DP","SHEET_OVERDRAG_COEFF","TOUCH_GLOW_STRENGTH","TOUCH_GLOW_RADIUS_DP"]
+    miss = [n for n in need if n not in toks]
+    add("A-02", not miss, "IrisMotionTokens 缺: " + (",".join(miss) if miss else "无"))
+    fling_calls = len(re.findall(r"flingBehavior\s*=\s*rememberIrisFlingBehavior\(\)", all_text))
+    add("A-03", fling_calls >= 6 and "Apache License" in c.get("Fling.kt", ""), f"主列表 flingBehavior 接入 {fling_calls} 处（需≥6），Fling.kt Apache 头")
+    add("A-04", "visualEnvelope" not in all_text and "VISUAL_ENVELOPE" not in all_text, "visualEnvelope/VISUAL_ENVELOPE 无残留")
+    add("A-05", "SHEET_HANDOFF_START" in c.get("PlayerTransition.kt", "") and "playerPanelRect" in c.get("PlayerTransition.kt", ""), "PlayerTransition 四边面板/handoff 已实现")
+    add("A-06", c.get("PlayerOverdrag.kt", "").count("fun playerOverdragLayers(") == 1, "playerOverdragLayers 唯一定义")
+    add("A-07", "miniOnly" not in c.get("PlayerSheet.kt", ""), "PlayerSheet 无 miniOnly 分支")
+    add("A-08", "PlaylistHeroHost" in c.get("PageStack.kt", "") and "pushFromHero" in c.get("PageStack.kt", "") and "SharedCoverOverlay(" not in c.get("PageStack.kt", "") and "SharedCoverOverlay(" not in c.get("OnlineUi.kt", ""), "Hero host 接入 PageStack，主页面无 SharedCoverOverlay 调用")
+    add("A-09", "RevealShape" not in c.get("PageStack.kt", "") and 'PAGE_TRANSITION_MODE == "WINDOW"' not in all_text and "pageRevealAlpha" not in all_text, "PageStack 无 RevealShape/WINDOW/pageRevealAlpha")
+    expose_hits = sum(1 for fn in ["OnlineUi.kt","NeteasePages.kt","ExposeColor.kt"] if "exposeColor" in c.get(fn, ""))
+    add("A-10", expose_hits >= 3, f"exposeColor 命中文件 {expose_hits}/3（OnlineUi/NeteasePages/ExposeColor）")
+    add("A-11", "TouchMotion.kt" in c and "touchMotion" in c.get("Components.kt", "") and "persistentGlow" not in all_text and "softShadow" not in all_text,
+        "TouchMotion 移植 + pressable 接入；无 persistentGlow/softShadow")
+    add("A-12", "fun edge(" in c.get("Haptics.kt", "") and "onEdgeTick" in c.get("Overscroll.kt", ""), "Haptics.edge 与 Overscroll onEdgeTick 接线")
+    add("A-13", "PlaylistHeroSpec" in c.get("PlaylistHeroMath.kt", "") and "PlaylistHeroHost" in c.get("PlaylistHeroHost.kt", ""), "Hero 数学/宿主文件存在")
+    return checks
+
+def unit_results(results_dir):
+    cases = []
+    for path in sorted(glob.glob(os.path.join(results_dir, "TEST-*.xml"))):
+        try: root = ET.parse(path).getroot()
+        except Exception: continue
+        for tc in root.iter("testcase"):
+            name = tc.attrib.get("name", ""); cls = tc.attrib.get("classname", "")
+            fail = tc.find("failure") is not None or tc.find("error") is not None
+            cases.append({"name": f"{cls.split('.')[-1]}.{name}", "status": "FAIL" if fail else "PASS"})
+    return cases
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["static","unit","judge"]); ap.add_argument("--out", default=""); ap.add_argument("--results", default=os.path.join(ROOT,"app/build/test-results/testDebugUnitTest"))
+    a = ap.parse_args()
+    if a.cmd == "static":
+        checks = static_checks(); p = sum(1 for x in checks if x["status"]=="PASS")
+        print(json.dumps({"passed": p, "total": len(checks), "checks": checks}, ensure_ascii=False, indent=2))
+    elif a.cmd == "unit":
+        cases = unit_results(a.results); p = sum(1 for x in cases if x["status"]=="PASS")
+        print(json.dumps({"passed": p, "total": len(cases), "cases": cases}, ensure_ascii=False, indent=2))
+    else:
+        checks = static_checks(); cases = unit_results(a.results)
+        print(json.dumps({"static_pass": sum(1 for x in checks if x["status"]=="PASS"), "static_total": len(checks),
+                          "unit_pass": sum(1 for x in cases if x["status"]=="PASS"), "unit_total": len(cases),
+                          "static": checks, "unit": cases}, ensure_ascii=False, indent=2))
+
+if __name__ == "__main__":
+    main()

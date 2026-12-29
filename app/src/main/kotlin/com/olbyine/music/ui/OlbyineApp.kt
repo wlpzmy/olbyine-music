@@ -2,6 +2,8 @@
 
 package com.olbyine.music.ui
 
+import com.olbyine.music.ui.motion.touchGlow
+
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -102,6 +104,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -195,6 +198,15 @@ fun OlbyineApp(state: MainUiState, lyrics: LyricsDocument, viewModel: MainViewMo
                 onFallback = viewModel::showMessage,
             )
         }
+    }
+    DisposableEffect(haptics) {
+        IrisOverscrollFactory.onEdgeTick = {
+            if (com.olbyine.music.ui.motion.IrisSwitches.IRIS_EDGE_HAPTIC) {
+                haptics.edge()
+                com.olbyine.music.ui.motion.MotionTelemetry.event("iris.edge")
+            }
+        }
+        onDispose { IrisOverscrollFactory.onEdgeTick = null }
     }
     CompositionLocalProvider(
         LocalStartupUiRequest provides startupRequest,
@@ -2745,6 +2757,7 @@ private fun LiquidTabBar(
         Modifier
             .width(TabWidth * tabs.size + TabBarPadding * 2)
             .height(TabBarHeight)
+            .touchGlow()
             .glass(source, barStyle)
             .pointerInput(tabs.size, tabWidthPx) {
                 awaitEachGesture {

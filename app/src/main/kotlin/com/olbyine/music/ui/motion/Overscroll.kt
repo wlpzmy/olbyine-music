@@ -11,7 +11,7 @@
  *   - package renamed to com.olbyine.music.ui.motion;
  *   - removed ColorOS haptics coupling (ColorOS haptics tick);
  *   - added debug-only MotionTelemetry sampling hooks;
- *   - Modified for Olbyine (2026-12-28, R2-M2): LayeredOverscroll renders per-layer offsets via OverscrollField (OverscrollLayers.kt).
+ *   - Modified for Olbyine (2026-12-29, R3): layered overscroll removed; single whole-page translation only, edge tick hook added.
  *   Spring math, constants and behaviour are unchanged.
  */
 package com.olbyine.music.ui.motion
@@ -80,6 +80,9 @@ import kotlin.math.tanh
  * Provide it for a whole app by supplying `IrisOverscrollFactory` to `LocalOverscrollFactory` (`IrisApp` does).
  */
 object IrisOverscrollFactory : OverscrollFactory {
+    /** Optional one-shot edge haptic callback; set by the app layer while attached. */
+    @Volatile var onEdgeTick: (() -> Unit)? = null
+
     override fun createOverscrollEffect(): OverscrollEffect = IrisOverscrollEffect()
 
     override fun hashCode(): Int = 17
@@ -122,10 +125,7 @@ internal class SpringReturn(from: Float, speed: Float) {
     }
 }
 
-internal class IrisOverscrollEffect(private val field: OverscrollField? = null) : OverscrollEffect {
-    /** R2-M2: 有分层消费者（LayeredOverscroll）时节点不再整节点平移。 */
-    internal fun fieldLayered(): Boolean = field?.layered == true
-
+internal class IrisOverscrollEffect : OverscrollEffect {
     /** Offsets of the content in px; positive means the content has been pulled down / to the right. */
     var offsetX by mutableFloatStateOf(0f)
         private set
@@ -142,9 +142,9 @@ internal class IrisOverscrollEffect(private val field: OverscrollField? = null) 
     private var animation: Job? = null
 
     private var touching = false
+    private var edgeTickArmed = true
     private fun sample() {
         MotionTelemetry.overscroll(offsetX, offsetY, touching, density)
-        field?.update(this, offsetX, offsetY)
     }
 
     override val isInProgress: Boolean
@@ -155,7 +155,7 @@ internal class IrisOverscrollEffect(private val field: OverscrollField? = null) 
     /** Share of the finger movement that reaches the content: 24 % for a slow pull, up to 34 % for a fast one. */
     private fun gain(): Float {
         val speed = (pullSpeed / density).coerceAtLeast(0f) // dp per ms
-        return (0.238f + 0.108f * tanh((speed - 0.167f).coerceAtLeast(0f) / 0.33f))
+        return (0.238f + 0.108f * tanh((speed - 0.167f).coerceAtLeast(0f) / 0.33f)) * PULL_GAIN_SCALE
     }
 
     override fun applyToScroll(
@@ -244,6 +244,10 @@ internal class IrisOverscrollEffect(private val field: OverscrollField? = null) 
         val throwX = abs(leftX) * SpringReturn.PeakPerSpeed > Rest
         val throwY = abs(leftY) * SpringReturn.PeakPerSpeed > Rest
         if (throwX || throwY) {
+            if (edgeTickArmed && IrisSwitches.IRIS_EDGE_HAPTIC) {
+                edgeTickArmed = false
+                IrisOverscrollFactory.onEdgeTick?.invoke()
+            }
             release(
                 fromX = 0f, speedX = if (throwX) leftX else 0f,
                 fromY = 0f, speedY = if (throwY) leftY else 0f,
@@ -255,6 +259,7 @@ internal class IrisOverscrollEffect(private val field: OverscrollField? = null) 
     /** The finger is down: whatever runs stops where it is. */
     fun touchDown() {
         touching = true
+        edgeTickArmed = true
         stopAnimation()
         sample()
     }
@@ -344,7 +349,6 @@ internal class IrisOverscrollEffect(private val field: OverscrollField? = null) 
         lastEventNanos = 0L
         pullSpeed = 0.5f
         sample()
-        field?.update(this, 0f, 0f)
     }
 
     private companion object {
@@ -388,10 +392,8 @@ private class OverscrollNode(private val effect: IrisOverscrollEffect) :
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
             placeable.placeWithLayer(0, 0) {
-                if (!effect.fieldLayered()) {
-                    translationX = effect.offsetX
-                    translationY = effect.offsetY
-                }
+                translationX = effect.offsetX
+                translationY = effect.offsetY
             }
         }
     }

@@ -2,6 +2,13 @@
 
 package com.olbyine.music.ui
 
+import com.olbyine.music.ui.motion.coverOrigin
+
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+
+import com.olbyine.music.ui.motion.rememberIrisFlingBehavior
+
 import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.DynamicFeed
@@ -215,8 +222,23 @@ private sealed interface LoadPhase {
 
 @Composable
 internal fun NeteaseCoverCard(playlist: NeteasePlaylistSummary, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(6.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+    var cardRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var coverRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    Column(
+        modifier
+            .clip(RoundedCornerShape(18.dp))
+            .onGloballyPositioned { cardRect = it.boundsInRoot() }
+            .clickable {
+                com.olbyine.music.ui.motion.PlaylistOriginCache.record(playlist.id.toString(), cardRect, coverRect)
+                onClick()
+            }
+            .padding(6.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f)
+                .onGloballyPositioned { coverRect = it.boundsInRoot() }
+                .then(Modifier.coverOrigin("card")),
+        ) {
             UrlImage(
                 playlist.coverUrl?.let { "$it?param=1024y1024" },
                 Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -488,7 +510,7 @@ internal fun NeteaseSearch(
     Column(Modifier.fillMaxSize().backdropSource(listSource)) {
         if (showSuggest || keyword.isBlank()) {
             if (showSuggest) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, top = listTop, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, top = listTop, end = 10.dp, bottom = bottomPadding + 24.dp), flingBehavior = rememberIrisFlingBehavior()) {
                     items(suggestions, key = { "sg$it" }) { suggestion ->
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { submit(suggestion) }
@@ -504,7 +526,7 @@ internal fun NeteaseSearch(
                 return@Column
             }
             val words = hot.value.orEmpty()
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = listTop, bottom = bottomPadding + 24.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = listTop, bottom = bottomPadding + 24.dp), flingBehavior = rememberIrisFlingBehavior()) {
                 if (recent.isNotEmpty()) {
                     item(key = "recent-title") {
                         Row(
@@ -836,7 +858,7 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, threadId: String, title
                     Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), flingBehavior = rememberIrisFlingBehavior()) {
                 if (parent != null) {
                     item(key = "parent") { CommentRow(parent, onUser = onUser, onReply = { replyTo = it }, onReplies = null, modifier = itemMotion(), liked = likedOverrides[parent.id] ?: parent.liked, onLike = toggleLike) }
                     item(key = "parent-line") { Overline("全部回复", itemMotion().padding(start = 6.dp, top = 8.dp, bottom = 4.dp)) }

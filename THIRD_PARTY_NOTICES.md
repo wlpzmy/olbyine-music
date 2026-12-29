@@ -45,6 +45,7 @@
 
 - Upstream: https://github.com/Markus-Q/ColorOS-17-Jetpack-Compose（commit `6eecaf8bdd7280ece47381d2567bba535feff734`），Apache-2.0；全文见 `licenses/Iris-Apache-2.0.txt`，归属与修改说明见 `licenses/Iris-NOTICE.md`
 - Olbyine R2-M2：以 `LayeredOverscrollFactory` / `OverscrollField` 为内核实现分层过拖（`OverscrollLayers.kt`），`IrisOverscrollEffect` 增加 `fieldLayered()` 与 `field?.update(...)` 回调，弹簧数学与常量不变。
+- Olbyine R3（2026-12-29）：Iris 大版本全面动效——单层整页 Overscroll（删分层）、Fling（`Fling.kt`）、TouchMotion（`TouchMotion.kt`）、IrisIndication、touchGlow（`Glow.kt`）、Motion Tokens（`IrisMotionTokens.kt`）；各文件改动摘要见 `licenses/Iris-NOTICE.md`。
 - `ui/motion/Overscroll.kt` 移植自 `iris-effects/src/main/kotlin/dev/irisui/effects/Overscroll.kt`：列表越界回弹物理模型（k=260 / c=35.5 闭式弹簧、每帧仅图层平移）。修改：包名调整、移除 ColorOS 触感耦合、增加调试采样钩子。
 
 ## Lyricify

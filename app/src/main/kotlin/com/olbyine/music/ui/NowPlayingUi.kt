@@ -2,6 +2,10 @@
 
 package com.olbyine.music.ui
 
+import com.olbyine.music.ui.motion.touchMotion
+import com.olbyine.music.ui.motion.touchGlow
+import com.olbyine.music.ui.motion.TouchDragAxes
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -501,11 +505,7 @@ private fun PlayerBody(
             Spacer(Modifier.weight(1f))
             val overdrag = LocalSheetOverdrag.current
             Box(
-                Modifier
-                    .layoutAnchor("player.cover")
-                    .graphicsLayer {
-                        translationY = -(SHEET_OVERDRAG_ARTWORK_WEIGHT - SHEET_OVERDRAG_CONTENT_WEIGHT) * overdrag.value
-                    },
+                Modifier.layoutAnchor("player.cover"),
             ) {
             PlayerArtwork(
                 track = track,
@@ -1688,16 +1688,25 @@ private fun SolidPlayButton(kind: TransportKind, playback: PlaybackState, onTogg
         else -> if (lightPage) Color.White else Color.Black
     }
     val description = if (playback.isPlaying) "暂停" else "播放"
+    val useTouch = com.olbyine.music.ui.motion.IrisSwitches.TOUCH_MOTION_ENABLED
     Box(
         Modifier
             .size(width = if (kind == TransportKind.TONAL_SQUARE) size * 1.18f else size * .96f, height = size * .96f)
-            .graphicsLayer {
-                val scale = 1f - .1f * press.value
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(
+                if (useTouch) Modifier.touchMotion(
+                    shape = shape,
+                    dragAxes = TouchDragAxes.None,
+                    claimAxes = TouchDragAxes.None,
+                    highlightAlpha = 0f,
+                ) else Modifier.graphicsLayer {
+                    val scale = 1f - .1f * press.value
+                    scaleX = scale
+                    scaleY = scale
+                },
+            )
             .shadow(if (kind == TransportKind.TONAL_SQUARE) 0.dp else 12.dp, shape)
             .clip(shape)
+            .then(if (useTouch) Modifier.touchGlow() else Modifier)
             .background(container)
             .clickable(
                 interactionSource = interaction,

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import com.olbyine.music.ui.motion.SHEET_OVERDRAG_LIMIT_DP
 import com.olbyine.music.ui.motion.MotionTelemetry
 import kotlin.math.sqrt
 
@@ -230,12 +232,23 @@ internal fun PlayerSheetHost(
     val miniArtCorner = with(density) { OlbyineTokens.Corner.thumb.toPx() }
     val fullArtCorner = with(density) { OlbyineTokens.Corner.artwork.toPx() }
     shared.transitioning = { sheet.value < 0.999f || sheet.dragging }
-    shared.progress = { sheetVisualProgress(sheet.value) }
-    shared.artworkHandoff = { sheetArtworkHandoff(sheet.value) }
+    shared.progress = { sheet.value.coerceIn(0f, 1f) }
+    shared.artworkHandoff = { playerArtworkHandoff(sheet.value) }
+    val reduceMotion = LocalReduceMotion.current
+    val openSettledAt = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(sheet.value >= 0.9995f) {
+        if (sheet.value >= 0.9995f) openSettledAt.floatValue = System.nanoTime() / 1_000_000_000f
+    }
     val transitionActive = remember { derivedStateOf { sheet.value < 0.999f || sheet.dragging } }
-    val overdragState = remember { derivedStateOf { if (!SHEET_OVERDRAG_TIERED_ENABLED) 0f else sheetOverdragPx(sheet.value, currentBounds().top.coerceAtLeast(1f)) } }
-    val ogLayers = playerOverdragLayers(overdragState.value, androidx.compose.ui.platform.LocalDensity.current.density)
-    if (MotionTelemetry.enabled) MotionTelemetry.overdrag(ogLayers.contentPx, ogLayers.artworkPx, ogLayers.backgroundPx)
+    val overdragState = remember { derivedStateOf {
+        if (sheet.dragging && sheet.value > 1f) sheetOverdragPx(sheet.value, currentBounds().top.coerceAtLeast(1f)) else 0f
+    } }
+    if (MotionTelemetry.enabled) {
+        val ov = com.olbyine.music.ui.motion.playerOverdragLayers(
+            overdragState.value, density.density, sheet.dragging, sheet.value,
+        )
+        MotionTelemetry.overdrag(ov.contentPx, ov.artworkPx, ov.backgroundPx)
+    }
     var hostSize by remember { mutableStateOf(Size.Zero) }
     val edgePull = remember { mutableFloatStateOf(0f) }
     val edgeScope = rememberCoroutineScope()
@@ -334,8 +347,7 @@ internal fun PlayerSheetHost(
                                 sheet.settleSheet(1f, v, spec = SHEET_RETURN_SPEC)
                             } else {
                                 val draggedPx = total.y
-                                val policyClose = if (com.olbyine.music.ui.motion.SilkTuning.SHEET_DISMISS_POLICY == "MIXED") sheetDismissDecision(sheet.value, sheetDismissVelocity(v), draggedPx) else sheetReleaseClose(sheet.value)
-                                val close = if (SHEET_SWIPE_DECISION_ENABLED) sheetReleaseCloseMixed(sheet.value, velocity.y, density.density) else policyClose
+                                val close = if (SHEET_SWIPE_DECISION_ENABLED) sheetReleaseCloseMixed(sheet.value, velocity.y, density.density) else sheetReleaseClose(sheet.value)
                                 if (MotionTelemetry.enabled) MotionTelemetry.dismiss(close, sheet.value, velocity.y, draggedPx)
                                 currentSheetReleased(!close, v)
                             }
@@ -373,12 +385,12 @@ internal fun PlayerSheetHost(
                 .fillMaxSize()
                 .graphicsLayer {
                     MotionTelemetry.sheet(sheet.value, currentBounds().top.coerceAtLeast(1f))
-                    val p = sheetVisualProgress(sheet.value)
+                    val p = sheet.value.coerceIn(0f, 1f)
                     val rect = cardRect(p, currentBounds(), size)
                     cardShape.rect = rect
-                    cardShape.radius = miniCorner * sqrt(1f - p)
+                    cardShape.radius = lerpFloat(miniCorner, 0f, p)
                     shape = cardShape
-                    clip = true
+                    clip = p < 0.9995f
                 },
         ) {
             val miniBounds = currentBounds()
@@ -386,24 +398,24 @@ internal fun PlayerSheetHost(
                 Modifier
                     .size(with(density) { miniBounds.width.toDp() }, with(density) { miniBounds.height.toDp() })
                     .graphicsLayer {
-                        val pv = sheetVisualProgress(sheet.value)
+                        val pv = sheet.value.coerceIn(0f, 1f)
                         val rect = cardRect(pv, currentBounds(), hostSize)
                         translationX = rect.left
                         translationY = rect.top
-                        alpha = (1f - pv / SHEET_MINI_ALPHA_END).coerceIn(0f, 1f)
+                        alpha = 1f
                     },
             ) { miniSurface() }
             androidx.compose.runtime.CompositionLocalProvider(LocalGestureExclusions provides exclusions) {
                 val pagesLayer = Modifier.fillMaxSize().graphicsLayer {
-                    val raw = sheet.value                       // 允许 (1, 1+72dp/travel] 的过拖
-                    val pv = sheetVisualProgress(raw)
-                    val c = sheetContainerTransform(pv, currentBounds(), size.width, size.height)
-                    val od = sheetOverdragPx(raw, currentBounds().top.coerceAtLeast(1f))
+                    val raw = sheet.value
+                    val pv = raw.coerceIn(0f, 1f)
+                    val od = if (sheet.dragging && raw > 1f) sheetOverdragPx(raw, currentBounds().top.coerceAtLeast(1f)) else 0f
+                    val ov = com.olbyine.music.ui.motion.playerOverdragLayers(od, density.density, sheet.dragging, raw)
                     transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = c.scale
-                    scaleY = c.scale
-                    translationX = c.dx
-                    translationY = c.dy - od * SHEET_OVERDRAG_CONTENT_WEIGHT
+                    scaleX = 1f
+                    scaleY = 1f
+                    translationX = 0f
+                    translationY = -ov.contentPx
                     val alpha = playerContentAlpha(pv)
                     this.alpha = alpha
                     MotionTelemetry.sheetVisual(pv, alpha)
@@ -414,14 +426,13 @@ internal fun PlayerSheetHost(
                 }) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
                     val raw = sheet.value
-                    val pv = sheetVisualProgress(raw)
-                    val c = sheetContainerTransform(pv, currentBounds(), size.width, size.height)
-                    val od = sheetOverdragPx(raw, currentBounds().top.coerceAtLeast(1f))
+                    val od = if (sheet.dragging && raw > 1f) sheetOverdragPx(raw, currentBounds().top.coerceAtLeast(1f)) else 0f
+                    val ov = com.olbyine.music.ui.motion.playerOverdragLayers(od, density.density, sheet.dragging, raw)
                     transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = c.scale
-                    scaleY = c.scale
-                    translationX = c.dx
-                    translationY = c.dy - od * SHEET_OVERDRAG_BG_WEIGHT
+                    scaleX = 1f
+                    scaleY = 1f
+                    translationX = 0f
+                    translationY = -ov.backgroundPx
                     if (MotionTelemetry.enabled) MotionTelemetry.layer("sheet.bg", translationY)
                 }) { background() }
                 Box(pagesLayer) {
@@ -470,27 +481,22 @@ internal fun PlayerSheetHost(
                 Modifier
                     .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
                     .graphicsLayer {
-                        val p = sheetVisualProgress(sheet.value)
+                        val p = sheet.value.coerceIn(0f, 1f)
                         val rect = cardRect(p, currentBounds(), hostSize)
                         translationX = rect.left
                         translationY = rect.top
-                        alpha = playerMiniAlpha(p)
+                        alpha = 1f
                     },
             ) { miniRow() }
             val full = shared.bounds
-            // 全屏封面模式：这张封面只当迷你条上的小封面用，保持原大小和圆角，跟着迷你条一起移动、淡出；
-            // 大封面由跟随页面滑动的全屏封面负责（避免放大时变形、圆角对不上，以及和动态封面叠图）
-            val miniOnly = shared.fullCornerPx != null
             val artworkShape = remember { RoundedCornerShapePx() }
             if (artwork != null && full != null && full.width > 0f) {
                 Box(
                     Modifier
-                        .then(
-                            if (miniOnly) Modifier.size(with(density) { miniArtSize.toDp() })
-                            else Modifier.size(with(density) { full.width.toDp() }, with(density) { full.height.toDp() }),
-                        )
+                        .size(with(density) { full.width.toDp() }, with(density) { full.height.toDp() })
                         .graphicsLayer {
-                            val p = sheetVisualProgress(sheet.value)
+                            val raw = sheet.value
+                            val p = raw.coerceIn(0f, 1f)
                             val pagerOff = abs(pager.value) >= 0.5f
                             if (pagerOff) {
                                 alpha = 0f
@@ -504,20 +510,6 @@ internal fun PlayerSheetHost(
                                 mini.left + miniArtInset + miniArtSize,
                                 mini.center.y + miniArtSize / 2f,
                             )
-                            if (miniOnly) {
-                                val card = cardRect(p, mini, hostSize)
-                                transformOrigin = TransformOrigin(0f, 0f)
-                                val s = miniArt.width / miniArtSize
-                                scaleX = s
-                                scaleY = s
-                                translationX = miniArt.left + (card.left - mini.left) - pager.value * hostSize.width + edgePull.floatValue
-                                translationY = miniArt.top + (card.top - mini.top)
-                                artworkShape.radiusPx = miniArtCorner / s
-                                shape = artworkShape
-                                clip = true
-                                alpha = playerMiniAlpha(p) * (1f - abs(pager.value) * 2f).coerceIn(0f, 1f)
-                                return@graphicsLayer
-                            }
                             val coverScale = shared.scale.value
                             val targetWidth = full.width * coverScale
                             val targetHeight = full.height * coverScale
@@ -529,18 +521,26 @@ internal fun PlayerSheetHost(
                             )
                             val rect = playerArtworkRect(p, miniArt, target)
                             val scaleValue = rect.width / full.width
+                            val micro = if (raw >= 0.9995f) {
+                                artworkMicroBounceScale(
+                                    System.nanoTime() / 1_000_000_000f - openSettledAt.floatValue,
+                                    enabled = com.olbyine.music.ui.motion.SilkTuning.SHEET_OPEN_ARTWORK_BOUNCE,
+                                    reduceMotion = reduceMotion,
+                                )
+                            } else 1f
                             transformOrigin = TransformOrigin(0f, 0f)
-                            scaleX = scaleValue
-                            scaleY = rect.height / full.height
-                            val od = overdragState.value * SHEET_OVERDRAG_ARTWORK_WEIGHT
-                            translationX = rect.left - pager.value * hostSize.width + edgePull.floatValue
-                            translationY = rect.top - od
+                            scaleX = scaleValue * micro
+                            scaleY = (rect.height / full.height) * micro
+                            val odPx = if (sheet.dragging && raw > 1f) sheetOverdragPx(raw, currentBounds().top.coerceAtLeast(1f)) else 0f
+                            val ov = com.olbyine.music.ui.motion.playerOverdragLayers(odPx, density.density, sheet.dragging, raw)
+                            translationX = rect.left - pager.value * hostSize.width + edgePull.floatValue + (full.width * scaleValue * (1f - micro)) / 2f
+                            translationY = rect.top - ov.artworkPx + (full.height * (rect.height / full.height) * (1f - micro)) / 2f
                             if (MotionTelemetry.enabled) MotionTelemetry.layer("sheet.artwork", translationY)
-                            val corner = lerpFloat(miniArtCorner, shared.fullCornerPx ?: fullArtCorner, p) / scaleValue
+                            val corner = lerpFloat(miniArtCorner, shared.fullCornerPx ?: fullArtCorner, p) / (scaleValue * micro).coerceAtLeast(0.01f)
                             artworkShape.radiusPx = corner
                             shape = artworkShape
                             clip = true
-                            alpha = ((1f - sheetArtworkHandoff(sheet.value)) * (1f - abs(pager.value) * 2f)).coerceIn(0f, 1f)
+                            alpha = ((1f - playerArtworkHandoff(raw)) * (1f - abs(pager.value) * 2f)).coerceIn(0f, 1f)
                         },
                 ) { artwork() }
             }

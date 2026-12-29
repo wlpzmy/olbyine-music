@@ -49,19 +49,20 @@ internal class CoverAnchorState {
         when (role) {
             "header" -> header = r
             "page" -> page = r
-            else -> card = r
+            "card" -> card = r
+            // Unknown anchor names are ignored: no implicit default slot.
         }
     }
 
     fun resolve(preferHeader: Boolean): Rect? = CoverOrigins.pick(preferHeader, card, header)
 }
 
-internal val LocalCoverAnchors = staticCompositionLocalOf { CoverAnchorState() }
+internal val LocalCoverAnchors = staticCompositionLocalOf<CoverAnchorState?> { null }
 
 /** 记录封面矩形（root 坐标）到当前 CoverAnchorState。 */
 internal fun Modifier.coverOrigin(role: String = "card"): Modifier = composed {
     val state = LocalCoverAnchors.current
-    onGloballyPositioned { state.record(role, it.boundsInRoot()) }
+    if (state == null) this else onGloballyPositioned { state.record(role, it.boundsInRoot()) }
 }
 
 internal fun Modifier.silkAnchor(role: String = "card"): Modifier = coverOrigin(role)
@@ -84,7 +85,7 @@ internal fun SharedCoverOverlay(
     val from = CoverOrigins.pick(!preferHeader, state.card, state.header)
     val to = CoverOrigins.pick(preferHeader, state.card, state.header)
     if (from == null || to == null || progress <= 0f || progress >= 1f) return
-    val p = if (SilkTuning.VISUAL_ENVELOPE) visualEnvelope(progress, 0.0f, 1.0f) else progress
+    val p = progress.coerceIn(0f, 1f)
     val r = lerpRect(from, to, p)
     Box(modifier.fillMaxSize().graphicsLayer {
         translationX = r.left

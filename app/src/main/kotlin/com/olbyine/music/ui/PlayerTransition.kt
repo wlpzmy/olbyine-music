@@ -1,11 +1,24 @@
 package com.olbyine.music.ui
 
 import androidx.compose.ui.geometry.Rect
-import com.olbyine.music.ui.motion.PlayerOverdragLayers
-import com.olbyine.music.ui.motion.SilkTuning
-import com.olbyine.music.ui.motion.silkVisualProgress
+import com.olbyine.music.ui.motion.ARTWORK_BOUNCE_DAMPING
+import com.olbyine.music.ui.motion.ARTWORK_BOUNCE_MAX
+import com.olbyine.music.ui.motion.ARTWORK_BOUNCE_RESPONSE
+import com.olbyine.music.ui.motion.IrisSwitches
+import com.olbyine.music.ui.motion.PAGE_PARALLAX
+import com.olbyine.music.ui.motion.SHEET_CONTENT_ALPHA_END
+import com.olbyine.music.ui.motion.SHEET_CONTENT_ALPHA_START
+import com.olbyine.music.ui.motion.SHEET_HANDOFF_SPAN
+import com.olbyine.music.ui.motion.SHEET_HANDOFF_START
+import com.olbyine.music.ui.motion.SHEET_OVERDRAG_COEFF
+import com.olbyine.music.ui.motion.SHEET_OVERDRAG_LIMIT_DP
+import com.olbyine.music.ui.motion.smoothstep
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.pow
+import kotlin.math.sin
 
+/** Unchanged R1/R2 artwork geometry: size p^2, center p^3, bottom p^2.75. */
 internal fun playerArtworkRect(progress: Float, mini: Rect, full: Rect): Rect {
     val p = progress.coerceIn(0f, 1f)
     if (p == 0f) return mini
@@ -21,11 +34,9 @@ internal fun playerArtworkRect(progress: Float, mini: Rect, full: Rect): Rect {
     return Rect(centerX - width / 2f, bottom - height, centerX + width / 2f, bottom)
 }
 
-/** R0：PlayerSheet 松手判关只看位置（ColorOS）：<50% 关。 */
 internal const val SHEET_CLOSE_THRESHOLD = 0.5f
 internal fun sheetReleaseClose(value: Float): Boolean = value < SHEET_CLOSE_THRESHOLD
 
-// ---------------- S1（规划B）：松手混合判定（位置 + 速度 + 已拖比例） ----------------
 internal const val SHEET_FLING_CLOSE_DP_S = 700f
 internal const val SHEET_FLING_OPEN_DP_S = 700f
 internal const val SHEET_FLING_CLOSE_MIN_DRAG_FRAC = 0.06f
@@ -35,9 +46,9 @@ internal const val SHEET_SWIPE_DECISION_ENABLED = true
 internal const val SHEET_SETTLE_VELOCITY_CLAMP = 4f
 
 /**
- * 规划B S1：value∈[0,1+] 为当前 sheet 进度；velocityY px/s（向下为正）；density=px/dp。
- * value>1（过拖）永不判关；向下甩≥700dp/s 且已拖≥6% 判关；向上甩≥700dp/s 且已拉回≥5% 判留；
- * 其余回落 R0 位置判定。
+ * The single close decision (mixed: position + velocity + dragged fraction).
+ * value>1 never closes; down >=700dp/s and dragged >=6% closes; up <=-700dp/s and pulled >=5% stays;
+ * otherwise position < .5 closes.
  */
 internal fun sheetReleaseCloseMixed(value: Float, velocityY: Float, density: Float): Boolean {
     if (value > 1f) return false
@@ -49,44 +60,9 @@ internal fun sheetReleaseCloseMixed(value: Float, velocityY: Float, density: Flo
     return sheetReleaseClose(value)
 }
 
-// ---------------- S1（规划A）：sheetDismissDecision 三元纯函数（U-20） ----------------
-internal const val SHEET_FLICK_DRAG_FLOOR_PX = 36f
-internal const val SHEET_FLICK_CLOSE_VELOCITY = 0.45f
-internal const val SHEET_FLICK_OPEN_VELOCITY = -0.45f
-internal const val SHEET_FLICK_OVERDRAG_GUARD = 1f
-internal const val SHEET_FLICK_POSITION_FALLBACK = 0.5f
-internal const val SHEET_FLICK_POLICY_MIXED = "MIXED"
-internal const val SHEET_VELOCITY_CLAMP = 4f
+internal const val SHEET_OVERDRAG_COEFFICIENT = SHEET_OVERDRAG_COEFF
 
-/**
- * 规划A S1：value 进度；v 进度/秒（向关为正）；draggedPx 本次手势已拖 px。
- * draggedPx 不足时只看位置；速度 ≥.45 判关、≤-.45 判开；其余回落位置（<.5 关）。
- */
-internal fun sheetDismissDecision(
-    value: Float,
-    v: Float,
-    draggedPx: Float,
-    minFlickDragPx: Float = SHEET_FLICK_DRAG_FLOOR_PX,
-): Boolean {
-    if (SilkTuning.SHEET_DISMISS_POLICY == "POSITION_ONLY") return sheetReleaseClose(value)
-    if (value > SHEET_FLICK_OVERDRAG_GUARD) return false
-    if (draggedPx < minFlickDragPx) return sheetReleaseClose(value)
-    if (v >= SHEET_FLICK_CLOSE_VELOCITY) return true
-    if (v <= SHEET_FLICK_OPEN_VELOCITY) return false
-    return value < SHEET_FLICK_POSITION_FALLBACK
-}
-
-internal fun sheetDismissVelocity(v: Float): Float = v.coerceIn(-SHEET_VELOCITY_CLAMP, SHEET_VELOCITY_CLAMP)
-
-/** R0：拖过头软限幅上限（dp）与系数（ColorOS rubberBand(offset, limit=72dp, 0.55)）。 */
-internal const val SHEET_OVERDRAG_LIMIT_DP = 72f
-internal const val SHEET_OVERDRAG_COEFFICIENT = 0.55f
-
-/**
- * 向下/未过 1：原样 coerceIn(0,1)（行为与旧版一致）；
- * 向上拖过 1：超出部分按 rubberband(overPx, overLimitPx, 0.55) 软限幅（渐近 ≤72dp），换算回进度单位。
- * overLimitPx <= 0 时退化为旧版 clamp 1f（回滚开关）。
- */
+/** Drag 1:1 below 1; above 1 the extra is rubber-banded (72dp, 0.55). */
 internal fun playerSheetDragProgress(
     start: Float,
     distance: Float,
@@ -98,95 +74,49 @@ internal fun playerSheetDragProgress(
     val raw = start - (distance - touchSlop) / t
     if (raw <= 0f) return 0f
     if (raw <= 1f) return raw
-    if (overLimitPx <= 0f) return 1f
-    return 1f + rubberband((raw - 1f) * t, overLimitPx, SHEET_OVERDRAG_COEFFICIENT) / t
+    val limit = if (overLimitPx > 0f) overLimitPx else SHEET_OVERDRAG_LIMIT_DP * t / 3f
+    if (limit <= 0f) return 1f
+    return 1f + rubberband((raw - 1f) * t, limit, SHEET_OVERDRAG_COEFF) / t
 }
 
-internal fun playerMiniAlpha(progress: Float): Float = (1f - progress / .32f).coerceIn(0f, 1f)
-
-// ---------------- M1（规划B）：容器转场 + 内容 alpha 新斜坡 ----------------
-internal const val SHEET_CONTAINER_TRANSFORM_ENABLED = true
-internal const val SHEET_CONTENT_ALPHA_RAMP = 0.06f
-internal const val SHEET_MINI_ALPHA_END = 0.12f
-internal const val PAGE_REVEAL_ALPHA_RAMP = 0.08f
-
-internal data class SheetContainer(val scale: Float, val dx: Float, val dy: Float)
-
-/** 整页容器变换：p=0 与 mini 卡同宽同位置，p=1 为全屏（scale 关于左上角，dx/dy 为左上角平移）。 */
-internal fun sheetContainerTransform(p: Float, mini: Rect, hostW: Float, hostH: Float): SheetContainer {
-    val q = p.coerceIn(0f, 1f)
-    val w = hostW.coerceAtLeast(1f)
-    val targetW = mini.width + (w - mini.width) * q
-    val targetH = mini.height + (hostH.coerceAtLeast(1f) - mini.height) * q
-    val scale = (targetW / w).coerceAtLeast(1e-3f)
-    val dy = mini.top * (1f - q)
-    val dx = mini.left * (1f - q)
-    val _h = targetH
-    return SheetContainer(scale = scale, dx = dx, dy = dy)
-}
-
-internal fun playerContentAlpha(progress: Float): Float = (progress / SHEET_CONTENT_ALPHA_RAMP).coerceIn(0f, 1f)
-internal fun playerContentAlphaLegacy(progress: Float): Float = ((progress - 0.45f) / 0.45f).coerceIn(0f, 1f)
-internal fun pageRevealAlpha(p: Float): Float = (p / PAGE_REVEAL_ALPHA_RAMP).coerceIn(0f, 1f)
-
-// ---------------- M3（规划B）：视觉包络（消长尾） ----------------
-internal const val MOTION_VISUAL_ENVELOPE_ENABLED = true
-internal const val SHEET_VISIBLE_PROGRESS_REMAP = true
-internal const val VISUAL_ENVELOPE_KNEE = 0.95f
-
-/** 视觉包络起坡点：0..START 线性，START..KNEE 用 C1 Hermite 减速到 0 斜率并落到 1。 */
-internal const val VISUAL_ENVELOPE_START = 0.80f
-
-/**
- * p_vis：Smooth C1 视觉包络（修复旧线性 p/0.95 在 KNEE 处斜率突降为 0 导致的末段急停抽动）。
- * p≥0.95 视觉落位 1，但进入 1 时速度为 0（柔和渐进、无突跳）；开关关闭时恒等夹紧。
- */
-internal fun motionVisualProgress(p: Float): Float {
-    if (!MOTION_VISUAL_ENVELOPE_ENABLED) return p.coerceIn(0f, 1f)
-    val c = p.coerceIn(0f, 1f)
-    return silkVisualProgress(c, start = VISUAL_ENVELOPE_START, end = VISUAL_ENVELOPE_KNEE)
-}
-
-/** 封面交接渐变：raw∈[KNEE, END] 用 smoothstep 把飞行封面交接到页面封面，消除 0.999 硬切突跳。 */
-internal const val SHEET_ARTWORK_HANDOFF_ENABLED = true
-internal const val SHEET_ARTWORK_HANDOFF_END = 0.997f
-internal fun sheetArtworkHandoff(raw: Float): Float {
-    if (!SHEET_ARTWORK_HANDOFF_ENABLED) return if (raw < 0.999f) 0f else 1f
-    val t = ((raw.coerceIn(0f, 1f) - VISUAL_ENVELOPE_KNEE) / (SHEET_ARTWORK_HANDOFF_END - VISUAL_ENVELOPE_KNEE)).coerceIn(0f, 1f)
-    return t * t * (3f - 2f * t)
-}
-
-/** raw=sheet.value（可 >1 过拖）；视觉进度：先夹紧到 0..1 再走包络。 */
-internal fun sheetVisualProgress(raw: Float): Float {
-    val c = raw.coerceIn(0f, 1f)
-    if (!SHEET_VISIBLE_PROGRESS_REMAP) return c
-    return motionVisualProgress(c)
-}
-
-// ---------------- M4（规划B）：过拖分层权重与距离 ----------------
-internal const val SHEET_OVERDRAG_TIERED_ENABLED = true
-internal const val SHEET_OVERDRAG_BG_WEIGHT = 0.25f
-internal const val SHEET_OVERDRAG_CONTENT_WEIGHT = 0.55f
-internal const val SHEET_OVERDRAG_ARTWORK_WEIGHT = 1f
-internal const val OVERDRAG_BG_GAIN = 0.25f
-internal const val OVERDRAG_CONTENT_GAIN = 0.55f
-internal const val OVERDRAG_ARTWORK_GAIN = 1f
-internal const val OVERDRAG_SETTLE_GAIN = 0.30f
-internal const val OVERDRAG_BG_CAP_DP = 12f
-internal const val OVERDRAG_CONTENT_CAP_DP = 18f
-internal const val OVERDRAG_ARTWORK_CAP_DP = 32f
-
-/** raw 超 1 部分对应的实际过拖 px（travelPx=当前卡片高度）。 */
 internal fun sheetOverdragPx(raw: Float, travelPx: Float): Float =
     ((raw - 1f).coerceAtLeast(0f) * travelPx.coerceAtLeast(1f))
 
-/** 规划A M4：过拖三层位移（背景 .25 / 内容 .55 / 封面 1.0，各带上限）。 */
-internal fun playerOverdragLayers(overPx: Float, density: Float): PlayerOverdragLayers {
-    val o = overPx.coerceAtLeast(0f)
-    val d = density.coerceAtLeast(0.1f)
-    return PlayerOverdragLayers(
-        backgroundPx = minOf(o * OVERDRAG_BG_GAIN, OVERDRAG_BG_CAP_DP * d),
-        contentPx = minOf(o * OVERDRAG_CONTENT_GAIN, OVERDRAG_CONTENT_CAP_DP * d),
-        artworkPx = minOf(o * OVERDRAG_ARTWORK_GAIN, OVERDRAG_ARTWORK_CAP_DP * d),
+/** Panel rectangle for the player: four independent edges from the mini card to the host. */
+internal fun playerPanelRect(progress: Float, mini: Rect, hostW: Float, hostH: Float): Rect {
+    val p = progress.coerceIn(0f, 1f)
+    return Rect(
+        left = mini.left + (0f - mini.left) * p,
+        top = mini.top + (0f - mini.top) * p,
+        right = mini.right + (hostW.coerceAtLeast(1f) - mini.right) * p,
+        bottom = mini.bottom + (hostH.coerceAtLeast(1f) - mini.bottom) * p,
     )
+}
+
+/** Content (title/progress/controls) fades in smoothly between p=.12 and p=.46. */
+internal fun playerContentAlpha(progress: Float): Float =
+    smoothstep((progress.coerceIn(0f, 1f) - SHEET_CONTENT_ALPHA_START) / (SHEET_CONTENT_ALPHA_END - SHEET_CONTENT_ALPHA_START))
+
+/** Cover handoff: flight alpha = 1-h, page cover alpha = h, sum = 1; starts at .86. */
+internal fun playerArtworkHandoff(progress: Float): Float =
+    smoothstep((progress.coerceIn(0f, 1f) - SHEET_HANDOFF_START) / SHEET_HANDOFF_SPAN)
+
+/** Page stack non-hero slides in from the right over a 30% parallax base. */
+internal fun pageSlideInX(p: Float, width: Float): Float = (1f - p.coerceIn(0f, 1f)) * width
+internal fun pageBaseParallaxX(p: Float, width: Float): Float = -PAGE_PARALLAX * width * p.coerceIn(0f, 1f)
+
+/** Small cover-layer settle bounce (<=1.5%), only after the page has landed. */
+internal fun artworkMicroBounceScale(
+    tSeconds: Float,
+    enabled: Boolean = IrisSwitches.SHEET_OPEN_ARTWORK_BOUNCE,
+    reduceMotion: Boolean = false,
+): Float {
+    if (!enabled || reduceMotion || tSeconds <= 0f || tSeconds >= 0.60f) return 1f
+    val omega = (2.0 * Math.PI / ARTWORK_BOUNCE_RESPONSE).toFloat()
+    val zeta = ARTWORK_BOUNCE_DAMPING
+    val wd = omega * kotlin.math.sqrt(1f - zeta * zeta)
+    fun raw(t: Float): Float = exp(-zeta * omega * t) * sin(wd * t)
+    val peakAt = kotlin.math.atan2(wd, zeta * omega) / wd
+    val peak = abs(raw(peakAt)).coerceAtLeast(1e-4f)
+    return 1f + ARTWORK_BOUNCE_MAX * (raw(tSeconds) / peak)
 }

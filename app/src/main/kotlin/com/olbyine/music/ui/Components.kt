@@ -1,5 +1,7 @@
 package com.olbyine.music.ui
 
+import com.olbyine.music.ui.motion.touchMotion
+
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -128,21 +130,30 @@ internal fun Modifier.pressable(
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val press = rememberPressProgress(interaction)
-    val haptics = rememberHaptics()
-    this
-        .graphicsLayer {
+    val useTouch = com.olbyine.music.ui.motion.IrisSwitches.TOUCH_MOTION_ENABLED
+    val base = if (useTouch) {
+        this.touchMotion(
+            enabled = enabled,
+            shape = androidx.compose.ui.graphics.RectangleShape,
+            dragAxes = com.olbyine.music.ui.motion.TouchDragAxes.None,
+            claimAxes = com.olbyine.music.ui.motion.TouchDragAxes.None,
+            highlightAlpha = 0f,
+        )
+    } else {
+        this.graphicsLayer {
             val scale = 1f - (1f - pressedScale) * press.value
             scaleX = scale
             scaleY = scale
         }
-        .clickable(
-            interactionSource = interaction,
-            indication = null,
-            enabled = enabled,
-            onClickLabel = label,
-            role = Role.Button,
-            onClick = { haptics.click(com.olbyine.music.data.HapticArea.MENUS); onClick() },
-        )
+    }
+    base.clickable(
+        interactionSource = interaction,
+        indication = null,
+        enabled = enabled,
+        onClickLabel = label,
+        role = Role.Button,
+        onClick = onClick,
+    )
 }
 
 internal val LocalGlassSource = staticCompositionLocalOf<BackdropSource?> { null }
@@ -1161,7 +1172,7 @@ internal fun PathImage(
 
 private val urlImageSemaphore = Semaphore(2)
 
-private suspend fun loadUrlImage(url: String, edge: Int): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+internal suspend fun loadUrlImage(url: String, edge: Int): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
     urlImageSemaphore.withPermit {
         currentCoroutineContext().ensureActive()
         try {

@@ -7,16 +7,16 @@ import androidx.compose.runtime.setValue
 import kotlin.math.min
 
 /**
- * M4（规划A）：播放页过拖内部层分层。
- * 外层容器固定 p=1（不再整页下移）；背景 0.15×、内容 0.45×、封面 0.25×（各自上限 12/32/18dp）。
+ * R3 唯一过拖模型：只在 dragging && raw>1 时生效；背景 .25×/12dp、内容 .55×/18dp、封面 1.0×/32dp。
+ * The outer container stays fixed at p=1; only these three layers move.
  */
 internal const val PLAYER_OVERDRAG_STATE_MAX_MS = 380
-internal const val PLAYER_OVERDRAG_BG_GAIN = 0.15f
-internal const val PLAYER_OVERDRAG_CONTENT_GAIN = 0.45f
-internal const val PLAYER_OVERDRAG_ARTWORK_GAIN = 0.25f
+internal const val PLAYER_OVERDRAG_BG_GAIN = 0.25f
+internal const val PLAYER_OVERDRAG_CONTENT_GAIN = 0.55f
+internal const val PLAYER_OVERDRAG_ARTWORK_GAIN = 1.0f
 internal const val PLAYER_OVERDRAG_BG_CAP_DP = 12f
-internal const val PLAYER_OVERDRAG_CONTENT_CAP_DP = 32f
-internal const val PLAYER_OVERDRAG_ARTWORK_CAP_DP = 18f
+internal const val PLAYER_OVERDRAG_CONTENT_CAP_DP = 18f
+internal const val PLAYER_OVERDRAG_ARTWORK_CAP_DP = 32f
 internal const val PLAYER_OVERDRAG_BG_K = 180f
 internal const val PLAYER_OVERDRAG_BG_C = 27f
 internal const val PLAYER_OVERDRAG_CONTENT_K = 260f
@@ -34,7 +34,13 @@ internal data class PlayerOverdragLayers(
     val artworkPx: Float,
 )
 
-internal fun playerOverdragLayers(overPx: Float, density: Float): PlayerOverdragLayers {
+internal fun playerOverdragLayers(
+    overPx: Float,
+    density: Float,
+    dragging: Boolean = true,
+    raw: Float = 1f,
+): PlayerOverdragLayers {
+    if (!dragging || raw <= 1f) return PlayerOverdragLayers(0f, 0f, 0f)
     val o = overPx.coerceAtLeast(0f)
     val d = density.coerceAtLeast(0.1f)
     return PlayerOverdragLayers(

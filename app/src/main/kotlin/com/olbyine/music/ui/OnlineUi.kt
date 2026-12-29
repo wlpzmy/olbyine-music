@@ -1,12 +1,8 @@
 package com.olbyine.music.ui
 
-import com.olbyine.music.ui.motion.ContentOverscrollScope
-import com.olbyine.music.ui.motion.LayeredOverscroll
+import com.olbyine.music.ui.motion.rememberIrisFlingBehavior
+
 import com.olbyine.music.ui.motion.MotionTelemetry
-import com.olbyine.music.ui.motion.OVERSCROLL_WEIGHT_ACTIONS
-import com.olbyine.music.ui.motion.OVERSCROLL_WEIGHT_HEADER
-import com.olbyine.music.ui.motion.overscrollLayer
-import com.olbyine.music.ui.motion.overscrollRowWeight
 import com.olbyine.music.ui.motion.silkPress
 import com.olbyine.music.ui.motion.coverOrigin
 import com.olbyine.music.ui.motion.pageCoverAnchor
@@ -184,7 +180,21 @@ internal fun NeteaseScreen(
     LaunchedEffect(open) {
         if (open != null && pages.top?.id != open.id) {
             val coverUrl = open.coverUrl?.let { "$it?param=500y500" }
-            pages.pushFromTouch(open, coverUrl)
+            val origin = com.olbyine.music.ui.motion.PlaylistOriginCache.get(open.id.toString())
+            if (origin != null) {
+                pages.pushFromHero(
+                    open,
+                    com.olbyine.music.ui.motion.PlaylistHeroSpec(
+                        playlistId = open.id.toString(),
+                        cardRect = origin.cardRect,
+                        coverRect = origin.coverRect,
+                        coverUrl = coverUrl,
+                        targetCoverRect = null,
+                    ),
+                )
+            } else {
+                pages.pushFromTouch(open, coverUrl)
+            }
         }
         if (open == null && !pages.isEmpty) pages.pop()
     }
@@ -1101,12 +1111,14 @@ internal fun NeteasePlaylistPage(
     Box(Modifier.fillMaxSize()) {
     val songKeys = remember(songs) { stableSongKeys(songs.map { it.id }) }
     val slide = rememberSortSlide(listState, Triple(sortMode, sortDesc, songFilter), songKeys)
-    LayeredOverscroll {
-    ContentOverscrollScope("netease-playlist") {
+
+
+    val exposeColor = com.olbyine.music.ui.motion.rememberExposeColor("playlist-${playlist.id}", summary.coverUrl ?: songs.firstOrNull()?.coverUrl)
     androidx.compose.foundation.lazy.LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().background(exposeColor),
         state = listState,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = bottomContentPadding + 24.dp + 68.dp),
+        flingBehavior = rememberIrisFlingBehavior(),
     ) {
         item(key = "header") {
             val headerCover = summary.coverUrl ?: songs.firstOrNull()?.coverUrl
@@ -1120,7 +1132,7 @@ internal fun NeteasePlaylistPage(
                         layout(constraints.maxWidth, placeable.height) { placeable.place(-bleedPx, 0) }
                     },
             ) {
-                Box(Modifier.matchParentSize().fadeOutBottom(.45f).overscrollLayer(OVERSCROLL_WEIGHT_HEADER).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
+                Box(Modifier.matchParentSize().fadeOutBottom(.45f).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
                     UrlImage(
                         headerCover?.let { "$it?param=200y200" },
                         Modifier.fillMaxSize().pageHeaderBlur(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -1137,7 +1149,7 @@ internal fun NeteasePlaylistPage(
                         ),
                     )
                 }
-            Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp).overscrollLayer(OVERSCROLL_WEIGHT_ACTIONS).layoutAnchor("playlist.actions")) {
+            Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp).layoutAnchor("playlist.actions")) {
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 38.dp, iconSize = 19.dp)
@@ -1282,7 +1294,7 @@ internal fun NeteasePlaylistPage(
             )
             val dim by androidx.compose.animation.core.animateFloatAsState(if (playable) 1f else .42f, tween(OlbyineTokens.Motion.standardMs), label = "row-playable")
             Row(
-                itemMotion().sortSlide(slide, songKeys[index]).overscrollLayer(overscrollRowWeight(index), "playlist.row$index").then(if (index == 0) Modifier.layoutAnchor("playlist.row0") else Modifier).fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                itemMotion().sortSlide(slide, songKeys[index]).then(if (index == 0) Modifier.layoutAnchor("playlist.row0") else Modifier).fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .semantics { isTraversalGroup = true }
                     .background(if (selecting && song.id in chosen) MaterialTheme.colorScheme.primary.copy(alpha = .18f) else highlight)
                     .combinedClickable(
@@ -1397,8 +1409,8 @@ internal fun NeteasePlaylistPage(
             Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() }
         }
     }
-    }
-    }
+
+
 
     val showTop by remember { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 1 || listState.firstVisibleItemScrollOffset > 240 } }
     androidx.compose.animation.AnimatedVisibility(

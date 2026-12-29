@@ -61,6 +61,12 @@ internal class Haptics(context: Context, private val view: android.view.View? = 
 
     fun click(area: Int) = play(area, clickEffect, android.view.HapticFeedbackConstants.CONTEXT_CLICK)
 
+    /** Iris edge tick: fling hits an end / first overscroll past the edge (once per gesture). */
+    fun edge() = play(HapticArea.GESTURES, tickEffect, android.view.HapticFeedbackConstants.CLOCK_TICK)
+
+    /** Iris release tick: a held pull is let go (once per release). */
+    fun release() = play(HapticArea.GESTURES, lightEffect, android.view.HapticFeedbackConstants.CLOCK_TICK)
+
     fun heavy(area: Int) = play(area, heavyEffect, android.view.HapticFeedbackConstants.LONG_PRESS)
 
     fun confirm(area: Int) = play(area, confirmEffect,

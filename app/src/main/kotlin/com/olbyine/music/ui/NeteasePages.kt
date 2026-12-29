@@ -1,5 +1,7 @@
 package com.olbyine.music.ui
 
+import com.olbyine.music.ui.motion.rememberIrisFlingBehavior
+
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -104,14 +106,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.data.NeteaseAlbumEntry
-import com.olbyine.music.ui.motion.ContentOverscrollScope
-import com.olbyine.music.ui.motion.LayeredOverscroll
 import com.olbyine.music.ui.motion.MotionTelemetry
-import com.olbyine.music.ui.motion.OVERSCROLL_WEIGHT_ACTIONS
-import com.olbyine.music.ui.motion.OVERSCROLL_WEIGHT_HEADER
-import com.olbyine.music.ui.motion.overscrollLayer
 import com.olbyine.music.ui.motion.pageCoverAnchor
-import com.olbyine.music.ui.motion.overscrollRowWeight
 import com.olbyine.music.data.NeteaseAlbumLayout
 import com.olbyine.music.data.NeteaseClient
 import com.olbyine.music.data.NeteaseCollectionKind
@@ -281,7 +277,7 @@ internal fun NeteaseProfileScreen(client: NeteaseClient, userId: Long, onBack: (
                         }
                         Spacer(Modifier.height(12.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            
+
                             if (user.artistId > 0) {
                                 PillButton("歌手主页", { onPush(NcmRoute.Artist(user.artistId, user.nickname)) }, icon = Icons.Rounded.Mic, style = PillStyle.TONAL, height = 38.dp)
                             }
@@ -598,19 +594,20 @@ internal fun NeteaseCollectionScreen(
     Box(Modifier.fillMaxSize()) {
     val songKeys = remember(songs) { stableSongKeys(songs.map { it.id }) }
     val slide = rememberSortSlide(listState, Triple(sortMode, sortDesc, songFilter), songKeys)
-    LayeredOverscroll {
-    ContentOverscrollScope("netease-collection") {
-    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current)) {
+
+
+    val exposeColor = com.olbyine.music.ui.motion.rememberExposeColor("collection-${summary.id}", headerSummary.coverUrl ?: songs.firstOrNull()?.coverUrl)
+    LazyColumn(Modifier.fillMaxSize().background(exposeColor), state = listState, contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current), flingBehavior = rememberIrisFlingBehavior()) {
         item(key = "head") {
             Box(Modifier.fillMaxWidth().clipToBounds()) {
-                Box(Modifier.fillMaxWidth().height(340.dp).parallaxHeader(listState).fadeOutBottom(.45f).overscrollLayer(OVERSCROLL_WEIGHT_HEADER).layoutAnchor("collection.cover").pageCoverAnchor("collection.cover")) {
+                Box(Modifier.fillMaxWidth().height(340.dp).parallaxHeader(listState).fadeOutBottom(.45f).layoutAnchor("collection.cover").pageCoverAnchor("collection.cover")) {
                     UrlImage(
                         headerSummary.coverUrl?.let { "$it?param=200y200" },
                         Modifier.fillMaxWidth().height(340.dp).pageHeaderBlur(40.dp).background(colors.surfaceContainerHighest),
                     )
                     Box(Modifier.fillMaxWidth().height(340.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .30f), colors.background.copy(alpha = .55f), colors.background.copy(alpha = .72f)))))
                 }
-                Column(Modifier.statusBarsPadding().padding(horizontal = 10.dp).overscrollLayer(OVERSCROLL_WEIGHT_ACTIONS).layoutAnchor("collection.actions")) {
+                Column(Modifier.statusBarsPadding().padding(horizontal = 10.dp).layoutAnchor("collection.actions")) {
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 20.dp)
@@ -826,19 +823,19 @@ internal fun NeteaseCollectionScreen(
             }) { _, entry ->
                 when (entry) {
                     is NeteaseAlbumEntry.Header -> AlbumSectionHeader(entry.title, itemMotion())
-                    is NeteaseAlbumEntry.Track -> songRow(itemMotion().overscrollLayer(overscrollRowWeight(entry.index), "collection.row${entry.index}"), entry.index, entry.song, entry.number)
+                    is NeteaseAlbumEntry.Track -> songRow(itemMotion(), entry.index, entry.song, entry.number)
                 }
             }
         } else {
-            itemsIndexed(songs, key = { index, _ -> songKeys[index] }) { index, song -> songRow(itemMotion().sortSlide(slide, songKeys[index]).overscrollLayer(overscrollRowWeight(index), "collection.row$index").then(if (index == 0) Modifier.layoutAnchor("collection.row0") else Modifier), index, song, null) }
+            itemsIndexed(songs, key = { index, _ -> songKeys[index] }) { index, song -> songRow(itemMotion().sortSlide(slide, songKeys[index]).then(if (index == 0) Modifier.layoutAnchor("collection.row0") else Modifier), index, song, null) }
         }
         if (data != null && !data.complete) item(key = "more") {
             Box(itemMotion().fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() }
         }
         item(key = "bottom") { Spacer(Modifier.navigationBarsPadding()) }
     }
-    }
-    }
+
+
     androidx.compose.animation.AnimatedVisibility(
         visible = selecting,
         enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it },

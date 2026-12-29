@@ -2,14 +2,14 @@
 
 package com.olbyine.music.ui
 
+import com.olbyine.music.ui.motion.rememberIrisFlingBehavior
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
-import com.olbyine.music.ui.motion.ContentOverscrollScope
 import com.olbyine.music.ui.motion.SilkTuning
 import com.olbyine.music.ui.motion.LocalPageTransitioning
-import com.olbyine.music.ui.motion.visualEnvelope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
@@ -657,8 +657,8 @@ internal fun LibraryScreen(
             ) { page ->
                 val drillTransition = remember { derivedStateOf { PAGE_TRANSITION_GATING_ENABLED && transition.currentState != transition.targetState } }
                 val drillOrigin = AppTouchOrigin.recentBounds()
-                val drillWindow = LIBRARY_DRILL_WINDOW && SilkTuning.LIBRARY_DRILL_WINDOW
-                val drillEnvelope = if (drillWindow) visualEnvelope(if (drillWindow) 0.9f else 1f, 0.80f, 0.95f) else 1f
+                val drillWindow = false
+                val drillEnvelope = 1f
                 val section = page.section
                 val openAlbum = remember(albums, page.albumKey) { albums.firstOrNull { it.key == page.albumKey } }
                 val albumOpen = section == LibrarySection.ALBUMS && openAlbum != null
@@ -677,7 +677,7 @@ internal fun LibraryScreen(
                     LocalPageTransitioning provides drillTransition.value,
                 ) {
                 when {
-                    !state.libraryLoaded && state.tracks.isEmpty() -> ContentOverscrollScope("library-tracks") { LibraryLoading(Modifier.fillMaxSize().padding(top = topPadding)) }
+                    !state.libraryLoaded && state.tracks.isEmpty() -> LibraryLoading(Modifier.fillMaxSize().padding(top = topPadding))
                     section == LibrarySection.ALBUMS && openAlbum == null -> {
                         val allSorted = remember(albums, albumSortMode, state.settings.albumSortDescending, state.settings.albumOrder) {
                             sortAlbums(albums, albumSortMode, state.settings.albumSortDescending, state.settings.albumOrder)
@@ -2062,6 +2062,7 @@ private fun TrackCollection(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 12.dp, end = if (showIndex) 26.dp else 12.dp, top = topContentPadding, bottom = bottom),
+            flingBehavior = rememberIrisFlingBehavior(),
         ) {
             item(key = "header") { header() }
             if (empty != null) {
@@ -2858,6 +2859,7 @@ private fun FolderBrowser(
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
+        flingBehavior = rememberIrisFlingBehavior(),
     ) {
         items(folders, key = { it.first }) { (id, path, songs) ->
             Row(
