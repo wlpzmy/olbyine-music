@@ -42,6 +42,19 @@ def static_checks():
         "TouchMotion 移植 + pressable 接入；无 persistentGlow/softShadow")
     add("A-12", "fun edge(" in c.get("Haptics.kt", "") and "onEdgeTick" in c.get("Overscroll.kt", ""), "Haptics.edge 与 Overscroll onEdgeTick 接线")
     add("A-13", "PlaylistHeroSpec" in c.get("PlaylistHeroMath.kt", "") and "PlaylistHeroHost" in c.get("PlaylistHeroHost.kt", ""), "Hero 数学/宿主文件存在")
+    host = c.get("PlaylistHeroHost.kt", ""); online = c.get("OnlineUi.kt", ""); over = c.get("Overscroll.kt", "")
+    add("F-01", "alpha = heroChromeAlpha(p)" not in host and "alpha = 1f" in host and "LocalHeroProgress" in host
+        and "anchors?.header" in host and "heroCoverReveal" in host and "heroRowReveal" in host,
+        "R3-FIX：Hero Layer2 不做整页 alpha；封面用真实 header 锚点；逐元素显现 modifier 存在")
+    add("F-02", "heroChromeReveal" in online and "heroCoverReveal" in online and "heroRowReveal" in online
+        and 'pageCoverAnchor("header")' in online,
+        "R3-FIX：详情页接入 chrome/row/cover 分层显现与 112dp 封面锚点")
+    add("F-03", "overscrollClip" in online and "clipToBounds()" in online and "headerCover" in online
+        and "pageSurface().clickable" in online,
+        "R3-FIX：顶部钉住模糊头图底 + 底部视口裁剪区（防露灰条与元素重叠）")
+    add("F-04", "Stiffness = 140f" in over and "Damping = 23.664f" in over and "critical" in over
+        and "{ entry.progress.value }" in c.get("PageStack.kt", ""),
+        "R3-FIX：Overscroll 临界阻尼柔和回弹；PageStack 以 lambda 传 progress 不整页重组")
     return checks
 
 def unit_results(results_dir):

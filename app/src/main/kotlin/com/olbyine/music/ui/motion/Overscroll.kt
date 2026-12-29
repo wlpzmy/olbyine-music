@@ -12,7 +12,8 @@
  *   - removed ColorOS haptics coupling (ColorOS haptics tick);
  *   - added debug-only MotionTelemetry sampling hooks;
  *   - Modified for Olbyine (2026-12-29, R3): layered overscroll removed; single whole-page translation only, edge tick hook added.
- *   Spring math, constants and behaviour are unchanged.
+ *   - Modified for Olbyine (2026-12-29, R3-FIX): return spring retuned to critically damped k=140/c=23.664 for a softer tail; throw calibration kept via PeakPerSpeed.
+ *   Spring math platform/API unchanged otherwise.
  */
 package com.olbyine.music.ui.motion
 
@@ -91,10 +92,13 @@ object IrisOverscrollFactory : OverscrollFactory {
 }
 
 /**
- * A damped spring toward 0 that starts at [from] px with [speed] px/s, in closed form. [Stiffness] and [Damping] make it
- * overdamped (damping ratio 1.10), the one case that is needed: the content returns without crossing its resting place.
+ * A critically damped spring toward 0 that starts at [from] px with [speed] px/s, in closed form.
+ * R3-FIX: return feel softened from overdamped k=260/c=35.5 to critically damped k=140
+ * (c=23.664, zeta=1.0): zero overshoot, but a longer gentle tail without the abrupt stop the
+ * device recording reported as "回弹硬". Throw calibration is kept via PeakPerSpeed.
  */
 internal class SpringReturn(from: Float, speed: Float) {
+    private val critical: Boolean
     private val slow: Float
     private val fast: Float
     private val a: Float
@@ -103,25 +107,36 @@ internal class SpringReturn(from: Float, speed: Float) {
     init {
         val omega = sqrt(Stiffness)
         val zeta = Damping / (2f * omega)
-        val s = sqrt(zeta * zeta - 1f)
-        slow = -omega * (zeta - s)
-        fast = -omega * (zeta + s)
-        a = (speed - fast * from) / (slow - fast)
-        b = from - a
+        critical = abs(zeta - 1f) < 1e-3f
+        if (critical) {
+            slow = -omega
+            fast = -omega
+            a = from
+            b = speed + omega * from
+        } else {
+            val s = sqrt((zeta * zeta - 1f).coerceAtLeast(0f))
+            slow = -omega * (zeta - s)
+            fast = -omega * (zeta + s)
+            a = (speed - fast * from) / (slow - fast)
+            b = from - a
+        }
     }
 
     /** Offset in px after [t] seconds. */
-    fun position(t: Float): Float = a * exp(slow * t) + b * exp(fast * t)
+    fun position(t: Float): Float =
+        if (critical) (a + b * t) * exp(slow * t) else a * exp(slow * t) + b * exp(fast * t)
 
     /** Speed in px/s after [t] seconds. */
-    fun speed(t: Float): Float = a * slow * exp(slow * t) + b * fast * exp(fast * t)
+    fun speed(t: Float): Float =
+        if (critical) (b + slow * (a + b * t)) * exp(slow * t)
+        else a * slow * exp(slow * t) + b * fast * exp(fast * t)
 
     companion object {
-        const val Stiffness = 260f
-        const val Damping = 35.5f
+        const val Stiffness = 140f
+        const val Damping = 23.664f
 
-        /** Highest offset a spring started at 0 with speed 1 px/s reaches (peak 0.0214 s after 60 ms), for the calibration. */
-        const val PeakPerSpeed = 0.0214f
+        /** Highest offset a critically damped spring started at 0 with speed 1 px/s reaches: 1/(omega*e). */
+        const val PeakPerSpeed = 0.0311f
     }
 }
 

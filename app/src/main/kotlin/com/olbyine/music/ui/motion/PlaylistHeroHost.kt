@@ -2,6 +2,14 @@
  * Modified for Olbyine (R3, 2026-12-29): four-layer playlist shared-element host.
  * Layer 0 tint, Layer 1 opaque rounded panel, Layer 2 final-layout page clipped to the panel,
  * Layer 3 the one continuous flying cover. All values read in graphicsLayer / lambda only.
+ *
+ * Fixed for Olbyine (R3-FIX, 2026-12-29):
+ *   - Layer 2 never fades the whole page: the page is visible from the first frame inside the
+ *     growing panel. Only header chrome / rows / the 112dp cover use staggered reveals.
+ *   - Layer 3 reads the real measured 112dp header anchor instead of a card-relative fallback;
+ *     the cover lands exactly on the real header cover, so handing off at p>=.9995 cannot jump.
+ *   - progress is a lambda read inside graphicsLayer, so frame updates never recompose the page
+ *     subtree and no layer can observe a stale progress value.
  */
 package com.olbyine.music.ui.motion
 
@@ -12,9 +20,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
@@ -22,12 +36,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.ui.UrlImage
-import kotlin.math.roundToInt
 
 private class HeroPanelShape : Shape {
     var rect: Rect = Rect.Zero
@@ -36,78 +51,133 @@ private class HeroPanelShape : Shape {
         Outline.Rounded(RoundRect(rect, CornerRadius(radius.coerceAtLeast(0f))))
 }
 
-/**
- * Four layers, driven by one progress p (0 = card in list, 1 = final page). No layout is animated:
- * the page is always laid out at its final size and only clipped / faded through graphicsLayer.
- */
+/** Hero progress for the page inside Layer 2; null outside a hero host (standalone pages). */
+internal val LocalHeroProgress = staticCompositionLocalOf<(() -> Float)?> { null }
+
+/** Header chrome (back / multi-select / title / action rows / search) reveal. */
+@Composable
+internal fun Modifier.heroChromeReveal(riseDp: Float = 6f): Modifier {
+    val progress = LocalHeroProgress.current ?: return this
+    val density = LocalDensity.current.density
+    return this.graphicsLayer {
+        val p = progress().coerceIn(0f, 1f)
+        val a = heroChromeAlpha(p)
+        alpha = a
+        translationY = (1f - a) * riseDp * density
+    }
+}
+
+/** First-screen song rows stagger; index >= 8 uses row 8's timing and no extra layer. */
+@Composable
+internal fun Modifier.heroRowReveal(index: Int): Modifier {
+    if (index > 8) return this
+    val progress = LocalHeroProgress.current ?: return this
+    val density = LocalDensity.current.density
+    return this.graphicsLayer {
+        val p = progress().coerceIn(0f, 1f)
+        alpha = heroRowAlpha(p, index)
+        translationY = heroRowTranslationY(p, index, density)
+    }
+}
+
+/** The real 112dp header cover fades in only during the final cover handoff (p .86..1). */
+@Composable
+internal fun Modifier.heroCoverReveal(): Modifier {
+    val progress = LocalHeroProgress.current ?: return this
+    return this.graphicsLayer {
+        val p = progress().coerceIn(0f, 1f)
+        alpha = heroHandoff(p)
+    }
+}
+
 @Composable
 internal fun PlaylistHeroHost(
     spec: PlaylistHeroSpec,
-    progress: Float,
+    progress: () -> Float,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     val d = density.density
-    val panelShape = remember { HeroPanelShape() }
+    val panelShapeBg = remember { HeroPanelShape() }
+    val panelShapeContent = remember { HeroPanelShape() }
     val coverShape = remember { HeroPanelShape() }
-    val tint = if (IrisSwitches.EXPOSE_COLOR_ENABLED) spec.exposeColor ?: MaterialTheme.colorScheme.background
+    val sampledTint = rememberExposeColor("playlist-${spec.playlistId}", spec.coverUrl)
+    val tint = if (IrisSwitches.EXPOSE_COLOR_ENABLED) spec.exposeColor ?: sampledTint
     else MaterialTheme.colorScheme.background
-    BoxWithConstraints(modifier.fillMaxSize()) {
+    val anchors = LocalCoverAnchors.current
+    var hostOrigin by remember { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(
+        modifier.fillMaxSize().onGloballyPositioned { hostOrigin = it.positionInRoot() },
+    ) {
         val host = Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        val ox = hostOrigin.x
+        val oy = hostOrigin.y
+        val card = spec.cardRect.translate(-ox, -oy)
+        val coverOrigin = spec.coverRect.translate(-ox, -oy)
+        val anchored = anchors?.header?.translate(-ox, -oy)
+            ?: spec.targetCoverRect?.translate(-ox, -oy)
+        // Fallback only before the first layout pass (the header anchor is measured before the
+        // animation starts because PageStack waits one frame before animating p 0 -> 1).
+        val fallbackTarget = Rect(
+            host.left + 20f * d,
+            host.top + 84f * d,
+            host.left + (20f + HERO_PAGE_COVER_DP) * d,
+            host.top + (84f + HERO_PAGE_COVER_DP) * d,
+        )
+        val target = anchored ?: fallbackTarget
         // Layer 1 (with Layer 0 tint painting the same rounded panel so no transparent corners leak).
         Box(
             Modifier.fillMaxSize().graphicsLayer {
-                val p = progress.coerceIn(0f, 1f)
+                val p = progress().coerceIn(0f, 1f)
                 if (p >= HERO_CLIP_EPS) {
+                    alpha = 0f
                     shape = androidx.compose.ui.graphics.RectangleShape
                     clip = false
                 } else {
-                    val rect = heroPanelRect(p, spec.cardRect, host)
-                    panelShape.rect = rect
-                    panelShape.radius = heroPanelCornerPx(p, d)
-                    shape = panelShape
+                    alpha = 1f
+                    val rect = heroPanelRect(p, card, host)
+                    panelShapeBg.rect = rect
+                    panelShapeBg.radius = heroPanelCornerPx(p, d)
+                    shape = panelShapeBg
                     clip = true
                 }
             }.background(tint),
         )
-        // Layer 2: final layout, clipped to the same panel; fades in softly instead of showing a top-left crop.
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                val p = progress.coerceIn(0f, 1f)
-                if (p >= HERO_CLIP_EPS) {
-                    shape = androidx.compose.ui.graphics.RectangleShape
-                    clip = false
-                } else {
-                    val rect = heroPanelRect(p, spec.cardRect, host)
-                    panelShape.rect = rect
-                    panelShape.radius = heroPanelCornerPx(p, d)
-                    shape = panelShape
-                    clip = true
-                }
-                alpha = if (IrisSwitches.PAGE_REVEAL_STAGGER_ENABLED) heroChromeAlpha(p) else if (p > 0f) 1f else 0f
-            },
-        ) { content() }
-        // Layer 3: one real cover from the list card rect to the 112dp header rect.
-        if (spec.coverUrl != null && spec.coverRect.width > 0f) {
-            val baseW = spec.coverRect.width
-            val baseH = spec.coverRect.height
-            val target = spec.targetCoverRect ?: Rect(
-                spec.cardRect.left + 24f * d,
-                spec.cardRect.top + 64f * d,
-                spec.cardRect.left + 24f * d + HERO_PAGE_COVER_DP * d,
-                spec.cardRect.top + 64f * d + HERO_PAGE_COVER_DP * d,
-            )
+        // Layer 2: final layout, clipped to the same panel. No whole-page alpha: the page is
+        // visible from the first frame; individual elements use LocalHeroProgress reveals.
+        CompositionLocalProvider(LocalHeroProgress provides progress) {
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    val p = progress().coerceIn(0f, 1f)
+                    if (p >= HERO_CLIP_EPS) {
+                        shape = androidx.compose.ui.graphics.RectangleShape
+                        clip = false
+                    } else {
+                        val rect = heroPanelRect(p, card, host)
+                        panelShapeContent.rect = rect
+                        panelShapeContent.radius = heroPanelCornerPx(p, d)
+                        shape = panelShapeContent
+                        clip = true
+                    }
+                    alpha = 1f
+                },
+            ) { content() }
+        }
+        // Layer 3: one real cover from the list card rect to the measured 112dp header rect.
+        if (spec.coverUrl != null && coverOrigin.width > 0f) {
+            val baseW = coverOrigin.width
+            val baseH = coverOrigin.height
             Box(
                 Modifier
                     .size(with(density) { baseW.toDp() }, with(density) { baseH.toDp() })
                     .graphicsLayer {
-                        val p = progress.coerceIn(0f, 1f)
+                        val p = progress().coerceIn(0f, 1f)
                         if (heroCoverFullyHandedOff(p)) {
                             alpha = 0f
                             return@graphicsLayer
                         }
-                        val rect = lerpRect(spec.coverRect, target, p)
+                        val rect = lerpRect(coverOrigin, target, p)
                         translationX = rect.left
                         translationY = rect.top
                         scaleX = rect.width / baseW

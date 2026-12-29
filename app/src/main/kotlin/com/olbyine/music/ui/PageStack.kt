@@ -271,7 +271,7 @@ internal fun <T : Any> PageStack(
                         },
                 ) {
                     if (entry.heroSpec != null && !reduceMotion) {
-                        PlaylistHeroHost(entry.heroSpec, entry.progress.value) { pageSlot() }
+                        PlaylistHeroHost(entry.heroSpec, { entry.progress.value }) { pageSlot() }
                     } else {
                         pageSlot()
                     }

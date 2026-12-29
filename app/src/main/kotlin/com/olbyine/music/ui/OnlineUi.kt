@@ -6,6 +6,9 @@ import com.olbyine.music.ui.motion.MotionTelemetry
 import com.olbyine.music.ui.motion.silkPress
 import com.olbyine.music.ui.motion.coverOrigin
 import com.olbyine.music.ui.motion.pageCoverAnchor
+import com.olbyine.music.ui.motion.heroChromeReveal
+import com.olbyine.music.ui.motion.heroCoverReveal
+import com.olbyine.music.ui.motion.heroRowReveal
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.luminance
@@ -1114,10 +1117,35 @@ internal fun NeteasePlaylistPage(
 
 
     val exposeColor = com.olbyine.music.ui.motion.rememberExposeColor("playlist-${playlist.id}", summary.coverUrl ?: songs.firstOrNull()?.coverUrl)
+    val headerCover = summary.coverUrl ?: songs.firstOrNull()?.coverUrl
+    // R3-FIX：顶部露色不再露出 pageSurface 灰条——列表后面钉住一层与头部同图的模糊底；
+    // 底部视口剪到迷你播放器上沿，下拉时整页不再滑进迷你播放器/底栏造成元素重叠。
+    val overscrollClip = if (bottomContentPadding > 0.dp) bottomContentPadding + 36.dp else 0.dp
+    Box(Modifier.fillMaxSize().background(exposeColor)) {
+        if (headerCover != null) {
+            Box(Modifier.fillMaxWidth().height(360.dp).fadeOutBottom(.45f)) {
+                UrlImage(
+                    headerCover.let { "$it?param=200y200" },
+                    Modifier.fillMaxSize().pageHeaderBlur(40.dp).background(exposeColor),
+                )
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = .32f),
+                                MaterialTheme.colorScheme.background.copy(alpha = .58f),
+                                MaterialTheme.colorScheme.background.copy(alpha = .72f),
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+        Box(Modifier.fillMaxSize().padding(bottom = overscrollClip).clipToBounds()) {
     androidx.compose.foundation.lazy.LazyColumn(
         Modifier.fillMaxSize().background(exposeColor),
         state = listState,
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = bottomContentPadding + 24.dp + 68.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
         flingBehavior = rememberIrisFlingBehavior(),
     ) {
         item(key = "header") {
@@ -1151,7 +1179,7 @@ internal fun NeteasePlaylistPage(
                 }
             Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp).layoutAnchor("playlist.actions")) {
                 Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heroChromeReveal(), verticalAlignment = Alignment.CenterVertically) {
                     OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 38.dp, iconSize = 19.dp)
                     Spacer(Modifier.weight(1f))
                     PillButton(
@@ -1166,16 +1194,16 @@ internal fun NeteasePlaylistPage(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (summary.liked) {
                         Box(
-                            Modifier.size(112.dp).clip(RoundedCornerShape(20.dp))
+                            Modifier.size(112.dp).heroCoverReveal().pageCoverAnchor("header").clip(RoundedCornerShape(20.dp))
                                 .background(Brush.linearGradient(listOf(Color(0xFFFF4D6D), Color(0xFFB72A6F)))),
                             contentAlignment = Alignment.Center,
                         ) { StyledIcon(Icons.Rounded.Favorite, null, Modifier.size(48.dp), tint = Color.White) }
                     } else {
                         val cover = summary.coverUrl ?: songs.firstOrNull()?.coverUrl
-                        UrlImage(cover?.let { "$it?param=500y500" }, Modifier.size(112.dp).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
+                        UrlImage(cover?.let { "$it?param=500y500" }, Modifier.size(112.dp).heroCoverReveal().pageCoverAnchor("header").clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
                     }
                     Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f)) {
+                    Column(Modifier.weight(1f).heroChromeReveal()) {
                         Text(
                             if (summary.kind == com.olbyine.music.data.NeteaseCollectionKind.ALBUM) "专辑" else "歌单",
                             Modifier.clip(RoundedCornerShape(6.dp)).background(NeteaseRed).padding(horizontal = 6.dp, vertical = 1.dp),
@@ -1203,7 +1231,7 @@ internal fun NeteasePlaylistPage(
                         sortDesc = false
                     }
                 }
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                BoxWithConstraints(Modifier.fillMaxWidth().heroChromeReveal()) {
                     val roomy = maxWidth >= 380.dp
                     val playRow: @Composable () -> Unit = {
                         PillButton("播放", { haptics.click(HapticArea.PLAYBACK); play(0, false) }, icon = Icons.Rounded.PlayArrow, enabled = songs.isNotEmpty())
@@ -1257,7 +1285,7 @@ internal fun NeteasePlaylistPage(
                 }
                 if (showSearch && showSearchField(headerSummary.trackCount, allSongs.size, true)) {
                     Spacer(Modifier.height(12.dp))
-                    OlbyineSearchField(query, { query = it }, if (headerSummary.liked) "在我喜欢的音乐中搜索" else "在歌单中搜索", Modifier.fillMaxWidth().layoutAnchor("playlist.search"))
+                    OlbyineSearchField(query, { query = it }, if (headerSummary.liked) "在我喜欢的音乐中搜索" else "在歌单中搜索", Modifier.fillMaxWidth().heroChromeReveal().layoutAnchor("playlist.search"))
                 }
                 if (showResume) {
                     val resumeCollection = LocalResumeCollection.current
@@ -1294,7 +1322,7 @@ internal fun NeteasePlaylistPage(
             )
             val dim by androidx.compose.animation.core.animateFloatAsState(if (playable) 1f else .42f, tween(OlbyineTokens.Motion.standardMs), label = "row-playable")
             Row(
-                itemMotion().sortSlide(slide, songKeys[index]).then(if (index == 0) Modifier.layoutAnchor("playlist.row0") else Modifier).fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                itemMotion().sortSlide(slide, songKeys[index]).then(if (index == 0) Modifier.layoutAnchor("playlist.row0") else Modifier).heroRowReveal(index).fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .semantics { isTraversalGroup = true }
                     .background(if (selecting && song.id in chosen) MaterialTheme.colorScheme.primary.copy(alpha = .18f) else highlight)
                     .combinedClickable(
@@ -1407,6 +1435,8 @@ internal fun NeteasePlaylistPage(
         }
         if (state.songsPartial) item(key = "more") {
             Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() }
+        }
+    }
         }
     }
 

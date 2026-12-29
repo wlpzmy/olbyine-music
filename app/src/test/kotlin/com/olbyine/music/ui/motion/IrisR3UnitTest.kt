@@ -191,6 +191,47 @@ class IrisR3UnitTest {
         assertEquals(Color.Blue, cache.get("c")); assertEquals(null, cache.get("a"))
     }
 
+    @Test fun u14_heroRevealNoWholePageFade() {
+        // Layer 2 never fades the whole page: chrome is fully visible from p=.36, and the real
+        // header cover only fades in during the final handoff while the flying cover fades out.
+        assertEquals(0f, heroChromeAlpha(0f), 0f)
+        assertEquals(0f, heroChromeAlpha(.06f), 1e-6f)
+        assertEquals(1f, heroChromeAlpha(.36f), 1e-5f)
+        assertEquals(1f, heroChromeAlpha(.6f), 0f)
+        assertEquals(0f, heroHandoff(.5f), 0f)
+        assertEquals(0f, heroHandoff(.86f), 1e-6f)
+        assertTrue(heroCoverAlpha(.88f) in 0f..1f)
+        assertTrue(heroCoverAlpha(.88f) + heroHandoff(.88f) == 1f)
+        assertEquals(0f, heroCoverAlpha(.9995f), 1e-3f)
+        val origin = Rect(10f, 20f, 110f, 120f)
+        val target = Rect(60f, 80f, 160f, 180f)
+        val mid = lerpRect(origin, target, .5f)
+        assertEquals(35f, mid.left, 1e-4f)
+        assertEquals(50f, mid.top, 1e-4f)
+    }
+
+    @Test fun u15_overscrollSoftCritical() {
+        assertEquals(140f, SpringReturn.Stiffness, 0f)
+        assertEquals(1f, SpringReturn.Damping / (2f * kotlin.math.sqrt(SpringReturn.Stiffness)), .001f)
+        val spring = SpringReturn(120f, 0f)
+        var prev = 120f
+        for (i in 1..120) {
+            val x = spring.position(i / 60f)
+            assertTrue(x >= -.01f && x <= prev + .001f)
+            prev = x
+        }
+        assertTrue(spring.position(.05f) > 40f)
+        assertTrue(abs(spring.position(.6f)) <= 2f)
+        assertTrue(abs(spring.position(1f)) < .05f)
+        val thrown = SpringReturn(0f, 1000f)
+        var peak = 0f
+        for (i in 0..600) {
+            val x = thrown.position(i / 600f)
+            if (x > peak) peak = x
+        }
+        assertEquals(1000f * SpringReturn.PeakPerSpeed, peak, .5f)
+    }
+
     @Test fun u13_touchMotionMath() {
         assertEquals(.8886f, TouchMotionMath.pressedScale(40f, 40f, 1f), .005f)
         assertEquals(.9095f, TouchMotionMath.pressedScale(56f, 56f, 1f), .005f)
