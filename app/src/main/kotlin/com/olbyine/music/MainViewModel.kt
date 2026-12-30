@@ -6912,30 +6912,37 @@ private fun buildFileTagFieldRows(
             library.composerScanDone.first { it }
             val buffer = LinkedHashMap<String, Pair<String, String?>>()
             val deferred = HashSet<String>()
+            val budget = com.olbyine.music.ui.motion.IdleCpuBudget
             while (isActive) {
                 if (!netease.signedIn) {
                     delay(20_000)
                     continue
                 }
-                val pending = library.tracks.value.filter { track -> track.composer == null && !track.isOnline }
+                val pending = library.tracks.value.filter { track ->
+                    track.composer == null && !track.isOnline && track.id !in deferred
+                }
                 if (pending.isEmpty()) {
                     if (buffer.isNotEmpty()) {
                         library.setComposers(buffer.toMap())
                         buffer.clear()
                     }
-                    delay(20_000)
+                    delay(budget.COMPOSER_ENRICH_IDLE_DELAY_MS)
                     continue
                 }
-                var looked = 0
+                var attempted = 0
+                var saved = 0
                 for (track in pending) {
                     if (!netease.signedIn || !isActive) break
-                    if (track.id in deferred) continue
+                    // R3-FIX13：一轮最多 8 首，失败也计数，绝不启动后连续几分钟扫全库。
+                    if (attempted >= budget.COMPOSER_ENRICH_BATCH) break
+                    attempted++
                     val songId = runCatching { neteaseSongIdOf(track) }.getOrNull()
                     val facts = if (songId != null && songId > 0) {
                         withContext(Dispatchers.IO) { runCatching { netease.songFacts(songId) }.getOrNull() }.orEmpty()
                     } else emptyList()
                     if (songId != null && songId > 0 && facts.isEmpty()) {
                         deferred += track.id
+                        delay(budget.COMPOSER_ENRICH_TRACK_DELAY_MS)
                         continue
                     }
                     val credit = facts.firstOrNull { it.first == "作曲" }?.second?.takeIf(String::isNotBlank)?.trim().orEmpty()
@@ -6943,21 +6950,24 @@ private fun buildFileTagFieldRows(
                         ?.substringBefore(" / ")?.trim()?.takeIf(String::isNotEmpty)
                         ?: track.artist
                     buffer[track.id] = label to credit
-                    looked++
-                    if (buffer.size >= 12) {
+                    saved++
+                    if (buffer.size >= 6) {
                         library.setComposers(buffer.toMap())
                         buffer.clear()
                         delay(240)
                     } else {
-                        delay(140)
+                        delay(budget.COMPOSER_ENRICH_TRACK_DELAY_MS)
                     }
-                    if (looked % 60 == 0) delay(1_200)
+                    if (saved % 60 == 0) delay(1_200)
                 }
                 if (buffer.isNotEmpty()) {
                     library.setComposers(buffer.toMap())
                     buffer.clear()
                 }
-                delay(5_000)
+                delay(
+                    if (attempted == 0) 20_000L
+                    else budget.COMPOSER_ENRICH_IDLE_DELAY_MS
+                )
             }
         }
     }

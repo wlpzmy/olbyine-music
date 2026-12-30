@@ -20,6 +20,11 @@ internal data class PlaylistHeroSpec(
      * 网易云歌单保持整页随 p 平滑浮现，避免首帧整页硬切盖掉源列表。
      */
     val opaqueFirstFrame: Boolean = false,
+    /**
+     * R3-FIX12：洛雪单封面一体转场。true 时不绘制独立飞行封面 overlay，页头真实封面从第一帧就在
+     * 最终锚点并随整页一起显隐：展开不再有封面跨标题区，收起不再有封面残影。
+     */
+    val integratedCover: Boolean = false,
 )
 
 internal data class PlaylistOrigin(
@@ -61,12 +66,20 @@ internal fun smoothstep(x: Float, edge0: Float, edge1: Float): Float =
     smoothstep((x - edge0) / (edge1 - edge0))
 
 /**
- * R3-FIX10：Hero 按宿主区分整页显现曲线，禁止一刀切：
- * - opaqueFirstFrame=true（洛雪）：沿用 R3-FIX9 首帧整页不透明，浅色页不再透出白雾/空白；
- * - opaqueFirstFrame=false（网易云歌单）：恢复整页随 p 平滑浮现，源列表与目标页自然交接，不再单帧硬切。
+ * R3-FIX10/R3-FIX12：Hero 按宿主区分整页显现曲线，禁止一刀切：
+ * - opaqueFirstFrame=true, leaving=false（洛雪展开）：沿用 R3-FIX9 首帧整页不透明，浅色页不再透出白雾/空白；
+ * - opaqueFirstFrame=true, leaving=true（洛雪收起）：整页连同页头单封面按 spring 进度 p 连续淡出，
+ *   不再整页冻结到条目移除时硬切，也不再有独立封面 overlay 残留在页面上；
+ * - opaqueFirstFrame=false（网易云歌单）：整页随 p 平滑浮现/淡出，源列表与目标页自然交接。
  */
-internal fun heroPageAlpha(p: Float, opaqueFirstFrame: Boolean = false): Float =
-    if (opaqueFirstFrame) 1f else smoothstep(p.coerceIn(0f, 1f) / HERO_PAGE_ALPHA_SPAN)
+internal fun heroPageAlpha(p: Float, opaqueFirstFrame: Boolean = false, leaving: Boolean = false): Float {
+    val q = p.coerceIn(0f, 1f)
+    return when {
+        opaqueFirstFrame && !leaving -> 1f
+        opaqueFirstFrame && leaving -> smoothstep(q)
+        else -> smoothstep(q / HERO_PAGE_ALPHA_SPAN)
+    }
+}
 
 /**
  * R3-FIX9：Hero 转场期间目标页底必须继续使用真实玻璃壁纸底（与落定后一致），
@@ -82,6 +95,17 @@ internal fun heroCoverCornerPx(p: Float, density: Float): Float {
 }
 
 internal fun heroCoverAlpha(p: Float): Float = 1f - heroHandoff(p)
+
+/**
+ * R3-FIX12：页头真实封面 alpha。一体模式（洛雪）从第一帧就显示页头唯一封面并随整页整体 alpha 显隐；
+ * 飞行模式（网易云）仍在 p .86..1 与飞行封面同点交接。
+ */
+internal fun heroHeaderCoverAlpha(p: Float, integratedCover: Boolean = false): Float =
+    if (integratedCover) 1f else heroHandoff(p)
+
+/** R3-FIX12：独立飞行封面 overlay alpha。一体模式恒为 0（不组合第二份封面），飞行模式沿用原曲线。 */
+internal fun heroFlyingCoverAlpha(p: Float, integratedCover: Boolean = false): Float =
+    if (integratedCover) 0f else heroCoverAlpha(p)
 
 internal fun heroChromeAlpha(p: Float, opaqueFirstFrame: Boolean = false): Float {
     val reveal = smoothstep((p.coerceIn(0f, 1f) - HERO_CHROME_START) / HERO_CHROME_SPAN)

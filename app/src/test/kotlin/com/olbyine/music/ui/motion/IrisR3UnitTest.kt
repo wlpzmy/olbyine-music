@@ -661,4 +661,62 @@ class IrisR3UnitTest {
         assertEquals(1f, startAt45.last().second.alpha, 1e-5f)
     }
 
+
+    @Test fun u31_kuwoSingleCoverIntegratedHero() {
+        // R3-FIX12：洛雪单封面一体转场——页头真实封面是唯一实例，不组合独立飞行 overlay；
+        // 展开首帧整页不透明（保留 R3-FIX9），收起整页连同封面按 p 连续淡出。
+        val kuwo = PlaylistHeroSpec(
+            "lx:1", Rect(205f, 318f, 380f, 497f), Rect(205f, 318f, 380f, 497f),
+            coverUrl = "cover.jpg", opaqueFirstFrame = true, integratedCover = true,
+        )
+        val netease = PlaylistHeroSpec("ncm:1", Rect(0f, 0f, 100f, 100f), Rect(10f, 10f, 90f, 90f))
+        assertTrue(kuwo.opaqueFirstFrame)
+        assertTrue(kuwo.integratedCover)
+        assertFalse(netease.integratedCover)
+
+        // 洛雪：页头封面从 p=0 到 p=1 恒为 1（唯一封面随整页 alpha），独立飞行封面恒 0（不组合第二实例）。
+        for (p in listOf(0f, .1f, .5f, .86f, .999f, 1f)) {
+            assertEquals(1f, heroHeaderCoverAlpha(p, kuwo.integratedCover), 1e-6f)
+            assertEquals(0f, heroFlyingCoverAlpha(p, kuwo.integratedCover), 1e-6f)
+        }
+        // 网易云保留原有 .86..1 飞行封面与页头封面同点交接，不受影响。
+        assertEquals(0f, heroHeaderCoverAlpha(.86f, netease.integratedCover), 1e-6f)
+        assertEquals(1f, heroHeaderCoverAlpha(1f, netease.integratedCover), 1e-6f)
+        assertTrue(heroFlyingCoverAlpha(.86f, netease.integratedCover) == 1f)
+        assertTrue(heroFlyingCoverAlpha(.9995f, netease.integratedCover) <= .001f)
+
+        // 洛雪展开（leaving=false）第一帧整页即不透明，不回退白屏修复。
+        for (p in listOf(0f, .1f, .55f, 1f)) assertEquals(1f, heroPageAlpha(p, true, leaving = false), 1e-6f)
+        // 洛雪收起（leaving=true）：整页+单封面随 p 连续淡出，p=1 恰 1、p=0 恰 0，无冻结硬切、无残影。
+        assertEquals(1f, heroPageAlpha(1f, true, leaving = true), 1e-6f)
+        assertEquals(0f, heroPageAlpha(0f, true, leaving = true), 1e-6f)
+        var prev = heroPageAlpha(0f, true, leaving = true)
+        for (i in 1..100) {
+            val a = heroPageAlpha(i / 100f, true, leaving = true)
+            assertTrue(a >= prev - 1e-6f)
+            assertTrue(a - prev <= .04f)
+            prev = a
+        }
+        assertEquals(0f, heroPageAlpha(0f, false, leaving = true), 1e-6f)
+        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN, false, leaving = true), 1e-5f)
+    }
+
+
+    @Test fun u32_idleHomeAnimationBudgetBounded() {
+        // R3-FIX13：首页常驻动画不得按 185Hz 逐帧空转；播放中降到 30fps，暂停/后台为 0 次唤醒。
+        val window = 120_000L
+        val vsync = IdleCpuBudget.vsyncTicksInWindow(window, 185)
+        val throttled = IdleCpuBudget.throttledTicksInWindow(window, IdleCpuBudget.HOME_ANIM_FRAME_MS)
+        assertEquals(22_200, vsync)
+        assertEquals(3_636, throttled)
+        assertTrue(vsync >= throttled * 6)
+        assertEquals(0, IdleCpuBudget.activeTicksInWindow(window, IdleCpuBudget.HOME_ANIM_FRAME_MS, active = false))
+        assertEquals(throttled, IdleCpuBudget.activeTicksInWindow(window, IdleCpuBudget.HOME_ANIM_FRAME_MS, active = true))
+        assertEquals(33L, IdleCpuBudget.HOME_ANIM_FRAME_MS)
+        assertEquals(33L, IdleCpuBudget.MINI_LYRIC_CLOCK_MS)
+        assertEquals(33L, IdleCpuBudget.EQUALIZER_FRAME_MS)
+        assertTrue(IdleCpuBudget.COMPOSER_ENRICH_BATCH <= 8)
+        assertTrue(IdleCpuBudget.COMPOSER_ENRICH_IDLE_DELAY_MS >= 30_000L)
+    }
+
 }

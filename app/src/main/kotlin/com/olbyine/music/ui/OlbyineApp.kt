@@ -101,6 +101,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
@@ -892,7 +893,13 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             sheet.settleSheet(0f, velocity)
         }
     }
-    val miniClock = rememberLyricClock(playerState.playback, state.settings.lyricOffsetMs, active = !sheetSettledOpen)
+    val miniClock = rememberLyricClock(
+        playerState.playback,
+        state.settings.lyricOffsetMs,
+        active = !sheetSettledOpen,
+        // R3-FIX13：首页迷你歌词只做 30fps 紧凑时钟；整页播放页仍逐帧。
+        intervalMs = com.olbyine.music.ui.motion.IdleCpuBudget.MINI_LYRIC_CLOCK_MS,
+    )
     val miniLyric = rememberMiniLyric(playerLyrics, playerState.currentTrack?.id, miniClock)
     val dockReveal by animateFloatAsState(
         targetValue = if (dockCollapsed && !appLayout.tablet && playerState.currentTrack != null) 0f else 1f,
@@ -2893,10 +2900,12 @@ private fun MiniMarqueeText(
     style: androidx.compose.ui.text.TextStyle,
     color: Color,
     modifier: Modifier = Modifier,
+    playing: Boolean = false,
 ) {
     val reduce = LocalReduceMotion.current
     val sheetPresent = LocalSheetPresentForMini.current()
-    if (reduce || sheetPresent) {
+    // R3-FIX13：暂停/盖住/减少动效时彻底停下跑马灯，不占 vsync。
+    if (reduce || sheetPresent || !playing) {
         Text(
             text,
             modifier.fillMaxWidth(),
@@ -2917,10 +2926,14 @@ private fun MiniMarqueeText(
     val overflow = boxW > 0 && textW > boxW
     var frameMs by remember { mutableStateOf(android.os.SystemClock.uptimeMillis()) }
     val startMs = remember(marqueeKey) { MiniMarqueeClock.start(marqueeKey) }
-    LaunchedEffect(overflow, marqueeKey) {
-        if (!overflow) return@LaunchedEffect
-        while (true) {
-            androidx.compose.runtime.withFrameNanos { frameMs = android.os.SystemClock.uptimeMillis() }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(overflow, marqueeKey, playing) {
+        if (!overflow || !playing) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                kotlinx.coroutines.delay(com.olbyine.music.ui.motion.IdleCpuBudget.HOME_ANIM_FRAME_MS)
+                frameMs = android.os.SystemClock.uptimeMillis()
+            }
         }
     }
     Box(modifier.clipToBounds().onSizeChanged { boxW = it.width }) {
@@ -3203,6 +3216,7 @@ internal fun MiniPlayerRow(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth(),
+                    playing = playback.isPlaying,
                 )
             }
             val lyricStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)

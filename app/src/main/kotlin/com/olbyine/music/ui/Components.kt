@@ -991,35 +991,34 @@ internal fun EqualizerBars(playing: Boolean, color: Color, modifier: Modifier = 
     val playing = playing && !LocalReduceMotion.current
     val paused = LocalMotionPaused.current
     LaunchedEffect(playing, paused) {
-        // 被播放页整个盖住时看不见，不用每帧推进；露出来时接着动
+        // 被播放页整个盖住时看不见，不用每帧推进；露出来时接着动。
+        // R3-FIX13：30fps 固定间隔 + 只在播放时推进；暂停后收敛到静止柱就退出，不常驻 vsync。
         if (paused) return@LaunchedEffect
         val start = System.nanoTime()
         var last = 0L
         while (true) {
-            var settled = false
-            androidx.compose.runtime.withFrameNanos { now: Long ->
-                val dt = if (last == 0L) 1f / 60f else ((now - last) / 1e9f).coerceIn(0f, .05f)
-                last = now
-                val t = (now - start) / 1e9f
-                val live = playing && System.nanoTime() - com.olbyine.music.playback.AudioEnergy.stamp < 250_000_000L
-                var moving = false
-                for (i in 0 until 4) {
-                    val target = when {
-                        !playing -> EQ_REST[i]
-                        live -> (.16f + .84f * com.olbyine.music.playback.AudioEnergy.bands[i].let { it * (1.15f - .15f * it) }).coerceIn(.16f, 1f)
-                        else -> {
-                            val phase = t * EQ_SPEEDS[i] + i * 1.7f
-                            .2f + .8f * (0.5f + 0.5f * kotlin.math.sin(phase)).let { it * it * (3f - 2f * it) }
-                        }
+            kotlinx.coroutines.delay(com.olbyine.music.ui.motion.IdleCpuBudget.EQUALIZER_FRAME_MS)
+            val now = System.nanoTime()
+            val dt = if (last == 0L) 1f / 60f else ((now - last) / 1e9f).coerceIn(0f, .05f)
+            last = now
+            val t = (now - start) / 1e9f
+            val live = playing && System.nanoTime() - com.olbyine.music.playback.AudioEnergy.stamp < 250_000_000L
+            var moving = false
+            for (i in 0 until 4) {
+                val target = when {
+                    !playing -> EQ_REST[i]
+                    live -> (.16f + .84f * com.olbyine.music.playback.AudioEnergy.bands[i].let { it * (1.15f - .15f * it) }).coerceIn(.16f, 1f)
+                    else -> {
+                        val phase = t * EQ_SPEEDS[i] + i * 1.7f
+                        .2f + .8f * (0.5f + 0.5f * kotlin.math.sin(phase)).let { it * it * (3f - 2f * it) }
                     }
-                    val rate = if (target > levels[i]) 38f else 14f
-                    levels[i] += (target - levels[i]) * (1f - kotlin.math.exp(-dt * rate))
-                    if (kotlin.math.abs(target - levels[i]) > .002f) moving = true
                 }
-                tick.intValue++
-                settled = !playing && !moving
+                val rate = if (target > levels[i]) 38f else 14f
+                levels[i] += (target - levels[i]) * (1f - kotlin.math.exp(-dt * rate))
+                if (kotlin.math.abs(target - levels[i]) > .002f) moving = true
             }
-            if (settled) break
+            tick.intValue++
+            if (!playing && !moving) break
         }
     }
     Canvas(modifier) {

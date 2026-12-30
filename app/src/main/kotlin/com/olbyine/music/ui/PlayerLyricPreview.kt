@@ -295,7 +295,13 @@ private fun horizontalPosition(layout: TextLayoutResult, characters: Float, leng
 }
 
 @Composable
-internal fun rememberLyricClock(playback: PlaybackState, offsetMs: Long, active: Boolean): State<Long> {
+internal fun rememberLyricClock(
+    playback: PlaybackState,
+    offsetMs: Long,
+    active: Boolean,
+    /** 0 = 跟随 vsync（整页播放页）；>0 = 固定间隔（首页迷你歌词用 30fps，别在 185Hz 上空转）。 */
+    intervalMs: Long = 0L,
+): State<Long> {
     val clock = remember { mutableLongStateOf(playback.estimatedPosition() + offsetMs) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(
@@ -306,12 +312,17 @@ internal fun rememberLyricClock(playback: PlaybackState, offsetMs: Long, active:
         playback.playbackSpeed,
         offsetMs,
         active,
+        intervalMs,
     ) {
         clock.longValue = playback.estimatedPosition() + offsetMs
         if (!active || !playback.isPlaying || playback.pendingSeekMs != null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                withFrameMillis { }
+                if (intervalMs > 0L) {
+                    kotlinx.coroutines.delay(intervalMs)
+                } else {
+                    withFrameMillis { }
+                }
                 clock.longValue = playback.estimatedPosition() + offsetMs
             }
         }

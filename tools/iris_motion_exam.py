@@ -43,7 +43,7 @@ def static_checks():
     add("A-12", "fun edge(" in c.get("Haptics.kt", "") and "onEdgeTick" in c.get("Overscroll.kt", ""), "Haptics.edge 与 Overscroll onEdgeTick 接线")
     add("A-13", "PlaylistHeroSpec" in c.get("PlaylistHeroMath.kt", "") and "PlaylistHeroHost" in c.get("PlaylistHeroHost.kt", ""), "Hero 数学/宿主文件存在")
     host = c.get("PlaylistHeroHost.kt", ""); online = c.get("OnlineUi.kt", ""); over = c.get("Overscroll.kt", "")
-    add("F-01", "alpha = heroChromeAlpha(p)" not in host and "alpha = heroPageAlpha(p, spec.opaqueFirstFrame)" in host and "LocalHeroProgress" in host
+    add("F-01", "alpha = heroChromeAlpha(p)" not in host and "alpha = heroPageAlpha(p, spec.opaqueFirstFrame, leaving)" in host and "LocalHeroProgress" in host
         and ("anchors?.header" in host or "anchors?.heroHeader" in host) and "heroCoverReveal" in host and "heroRowReveal" in host,
         "R3-FIX4：Hero 取消外层整页框/裁剪/缩放，整页只做 heroPageAlpha 浮现；封面用真实 header 锚点；逐元素显现 modifier 存在")
     add("F-02", "heroChromeReveal" in online and "heroCoverReveal" in online and "heroRowReveal" in online
@@ -71,7 +71,7 @@ def static_checks():
     add("F-08", "panelShapeBg" not in host and "panelShapeContent" not in host and "heroPanelRect" not in host
         and "scaleX = s" not in host and "heroScaledCoverRect" not in host and "clip = false" not in host
         and "fun heroPageAlpha(" in phm and "HERO_PAGE_ALPHA_SPAN = 0.55f" in toks
-        and "alpha = heroPageAlpha(p, spec.opaqueFirstFrame)" in host and "lerpRect(coverOrigin, targetLocal, travel)" in host
+        and "alpha = heroPageAlpha(p, spec.opaqueFirstFrame, leaving)" in host and "lerpRect(coverOrigin, targetLocal, travel)" in host
         and "anchors?.heroHeader" in host and "recordHeroLocal" in ch,
         "R3-FIX4：取消外层整页框/裁剪/缩放（无 panelShape/heroPanelRect/scaleX=s）；整页只做 heroPageAlpha 浮现，飞行封面直达页头锚点")
     add("F-09", "NETEASE_SKELETON_DELAY_MS = 420L" in online and "delay(NETEASE_SKELETON_DELAY_MS)" in online
@@ -144,8 +144,9 @@ def static_checks():
         "R3-FIX8：全屏播放页布局安全区只用忽略显隐的稳定 insets（状态栏/挖孔最大 + 导航栏），不跟随系统栏隐藏动画与延迟补回挖孔而末帧跳位；飞行封面不在 p=1 交接前做微回弹缩放")
     # R3-FIX9：洛雪/歌单 Hero 展开首帧有内容不白屏；播放展开封面压暗随同一进度渐变不突变。
     comp = c.get("Components.kt", ""); phm = c.get("PlaylistHeroMath.kt", ""); toks = c.get("IrisMotionTokens.kt", "")
-    add("F-18", "fun heroPageAlpha(" in phm and "internal fun heroPageAlpha(p: Float, opaqueFirstFrame: Boolean = false): Float" in phm
-        and "if (opaqueFirstFrame) 1f else smoothstep(p.coerceIn(0f, 1f) / HERO_PAGE_ALPHA_SPAN)" in phm
+    add("F-18", "fun heroPageAlpha(" in phm and "internal fun heroPageAlpha(p: Float, opaqueFirstFrame: Boolean = false, leaving: Boolean = false): Float" in phm
+        and "opaqueFirstFrame && !leaving -> 1f" in phm and "opaqueFirstFrame && leaving -> smoothstep(q)" in phm
+        and "else -> smoothstep(q / HERO_PAGE_ALPHA_SPAN)" in phm
         and "val opaqueFirstFrame: Boolean = false" in phm
         and "internal fun heroChromeAlpha(p: Float, opaqueFirstFrame: Boolean = false)" in phm
         and "internal fun heroRowAlpha(p: Float, index: Int, opaqueFirstFrame: Boolean = false)" in phm
@@ -194,6 +195,39 @@ def static_checks():
         and "alpha = playerBackdropAlpha(sheet.value)" in ps
         and "alpha = playerMiniSurfaceAlpha(sheet.value.coerceIn(0f, 1f))" in ps,
         "R3-FIX11：展开飞行封面与页面共用底部渐进模糊带/顶栏暗角，p=1 换手无质地亮度跳变；收起终末底色与随卡片矩形变化的液态玻璃表面连续交接，p=0 与定格完全一致")
+    # R3-FIX12：洛雪页头真实封面是唯一实例，取消独立飞行 overlay；展开不再跨标题区、收起整页+封面连续淡出无残影。
+    stack = c.get("PageStack.kt", "")
+    add("F-21", "val integratedCover: Boolean = false" in phm and "integratedCover = true" in kuwo
+        and "opaqueFirstFrame = true" in kuwo
+        and "LocalHeroIntegratedCover" in host
+        and "heroHeaderCoverAlpha(p, integratedCover)" in host
+        and "heroFlyingCoverAlpha(p, spec.integratedCover)" in host
+        and "if (!spec.integratedCover && spec.coverUrl != null && coverOrigin.width > 0f)" in host
+        and "alpha = heroPageAlpha(p, spec.opaqueFirstFrame, leaving)" in host
+        and "PlaylistHeroHost(entry.heroSpec, { entry.progress.value }, leaving = entry.leaving)" in stack
+        and "internal fun heroHeaderCoverAlpha(" in phm and "internal fun heroFlyingCoverAlpha(" in phm
+        and "if (integratedCover) 1f else heroHandoff(p)" in phm
+        and "if (integratedCover) 0f else heroCoverAlpha(p)" in phm,
+        "R3-FIX12：洛雪单封面一体转场——页头真实封面作为唯一实例随整页显隐，不组合独立飞行 cover overlay；展开首帧页头封面在位不叠标题区，收起整页连同封面按 p 连续淡出，末帧无残影/硬切")
+    # R3-FIX13：首页空闲调度降耗——跑马灯/迷你歌词/均衡器不再按 185Hz 逐帧跑，播放中封顶 30fps，暂停归零；后台富化每轮限量。
+    budget = c.get("IdleCpuBudget.kt", "")
+    comp = c.get("Components.kt", "")
+    plp = c.get("PlayerLyricPreview.kt", "")
+    vm = c.get("MainViewModel.kt", "")
+    mi = app.find("private fun MiniMarqueeText"); marquee = app[mi:mi+2200] if mi >= 0 else ""
+    ei = comp.find("internal fun EqualizerBars"); eq = comp[ei:ei+2600] if ei >= 0 else ""
+    vi = vm.find("fun startComposerEnrichment"); enrich = vm[vi:vi+3200] if vi >= 0 else ""
+    add("F-22", "HOME_ANIM_FRAME_MS = 33L" in budget and "MINI_LYRIC_CLOCK_MS = 33L" in budget
+        and "EQUALIZER_FRAME_MS = 33L" in budget and "COMPOSER_ENRICH_BATCH = 8" in budget
+        and "COMPOSER_ENRICH_IDLE_DELAY_MS = 30_000L" in budget
+        and "withFrameNanos" not in marquee and "HOME_ANIM_FRAME_MS" in marquee and "playing: Boolean = false" in marquee
+        and "playing = playback.isPlaying" in app and "if (reduce || sheetPresent || !playing)" in app
+        and "withFrameNanos" not in eq and "EQUALIZER_FRAME_MS" in eq and "if (!playing && !moving) break" in eq
+        and "intervalMs: Long = 0L" in plp and "if (intervalMs > 0L)" in plp and "kotlinx.coroutines.delay(intervalMs)" in plp
+        and "MINI_LYRIC_CLOCK_MS" in app
+        and "attempted >= budget.COMPOSER_ENRICH_BATCH" in enrich and "COMPOSER_ENRICH_IDLE_DELAY_MS" in enrich
+        and "track.id !in deferred" in enrich,
+        "R3-FIX13：首页跑马灯/迷你歌词时钟/均衡器不再 withFrameNanos 185Hz 空转，播放中 30fps 固定间隔、暂停/后台 0 唤醒；歌手作曲富化每轮最多 8 首、轮间 30s，避免启动连续扫全库")
     return checks
 
 def unit_results(results_dir):

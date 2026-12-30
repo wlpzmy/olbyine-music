@@ -227,6 +227,8 @@ internal fun KuwoScreen(
                         targetCoverRect = null,
                         // R3-FIX10：洛雪保留 R3-FIX9 首帧整页不透明，展开第一帧就有内容不白屏。
                         opaqueFirstFrame = true,
+                        // R3-FIX12：洛雪页头真实封面作为唯一实例随整页一体显隐，不再叠加飞行封面。
+                        integratedCover = true,
                     ),
                 )
             } else {

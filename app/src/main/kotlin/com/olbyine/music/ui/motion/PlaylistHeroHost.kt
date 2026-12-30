@@ -56,6 +56,9 @@ internal val LocalHeroProgress = staticCompositionLocalOf<(() -> Float)?> { null
 /** R3-FIX10：当前 Hero 宿主是否按“首帧整页不透明”模式绘制（仅洛雪）；网易云歌单为 false 走整页渐显。 */
 internal val LocalHeroOpaqueFirstFrame = staticCompositionLocalOf { false }
 
+/** R3-FIX12：洛雪单封面一体模式；页头真实封面是唯一实例，不绘制独立飞行 overlay。 */
+internal val LocalHeroIntegratedCover = staticCompositionLocalOf { false }
+
 /** Header chrome (back / multi-select / title / action rows / search) reveal. */
 @Composable
 internal fun Modifier.heroChromeReveal(riseDp: Float = 6f): Modifier {
@@ -88,9 +91,10 @@ internal fun Modifier.heroRowReveal(index: Int): Modifier {
 @Composable
 internal fun Modifier.heroCoverReveal(): Modifier {
     val progress = LocalHeroProgress.current ?: return this
+    val integratedCover = LocalHeroIntegratedCover.current
     return this.graphicsLayer {
         val p = progress().coerceIn(0f, 1f)
-        alpha = heroHandoff(p)
+        alpha = heroHeaderCoverAlpha(p, integratedCover)
     }
 }
 
@@ -99,6 +103,7 @@ internal fun PlaylistHeroHost(
     spec: PlaylistHeroSpec,
     progress: () -> Float,
     modifier: Modifier = Modifier,
+    leaving: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -128,6 +133,7 @@ internal fun PlaylistHeroHost(
         CompositionLocalProvider(
             LocalHeroProgress provides progress,
             LocalHeroOpaqueFirstFrame provides spec.opaqueFirstFrame,
+            LocalHeroIntegratedCover provides spec.integratedCover,
             LocalHeroPageRoot provides pageRoot,
         ) {
             Box(
@@ -135,12 +141,12 @@ internal fun PlaylistHeroHost(
                     .onGloballyPositioned { pageRoot.attach(it) }
                     .graphicsLayer {
                         val p = progress().coerceIn(0f, 1f)
-                        alpha = heroPageAlpha(p, spec.opaqueFirstFrame)
+                        alpha = heroPageAlpha(p, spec.opaqueFirstFrame, leaving)
                     },
             ) { content() }
         }
         // 只保留“封面图标运动”：一个真实封面从列表卡片矩形飞到实测的 112dp 页头封面矩形。
-        if (spec.coverUrl != null && coverOrigin.width > 0f) {
+        if (!spec.integratedCover && spec.coverUrl != null && coverOrigin.width > 0f) {
             val baseW = coverOrigin.width
             val baseH = coverOrigin.height
             Box(
@@ -168,7 +174,7 @@ internal fun PlaylistHeroHost(
                         coverShape.radius = r
                         shape = coverShape
                         clip = true
-                        alpha = heroCoverAlpha(p)
+                        alpha = heroFlyingCoverAlpha(p, spec.integratedCover)
                     },
             ) {
                 UrlImage(spec.coverUrl, Modifier.fillMaxSize())
