@@ -15,6 +15,11 @@ internal data class PlaylistHeroSpec(
     val exposeColor: Color? = null,
     /** Final 112dp header cover in root coordinates (recorded by the target page when available). */
     val targetCoverRect: Rect? = null,
+    /**
+     * R3-FIX10：仅洛雪/Kuwo Hero 需要整页首帧不透明（保留 R3-FIX9 白屏修复）；
+     * 网易云歌单保持整页随 p 平滑浮现，避免首帧整页硬切盖掉源列表。
+     */
+    val opaqueFirstFrame: Boolean = false,
 )
 
 internal data class PlaylistOrigin(
@@ -56,10 +61,12 @@ internal fun smoothstep(x: Float, edge0: Float, edge1: Float): Float =
     smoothstep((x - edge0) / (edge1 - edge0))
 
 /**
- * R3-FIX9：整页从第一帧起完全不透明，不能再让浅色页面从透明淡入盖在旧列表上形成白屏/白雾；
- * 展开时只有飞行封面运动，页内 chrome/行用带可见度下限的轻微浮现。
+ * R3-FIX10：Hero 按宿主区分整页显现曲线，禁止一刀切：
+ * - opaqueFirstFrame=true（洛雪）：沿用 R3-FIX9 首帧整页不透明，浅色页不再透出白雾/空白；
+ * - opaqueFirstFrame=false（网易云歌单）：恢复整页随 p 平滑浮现，源列表与目标页自然交接，不再单帧硬切。
  */
-internal fun heroPageAlpha(p: Float): Float = 1f
+internal fun heroPageAlpha(p: Float, opaqueFirstFrame: Boolean = false): Float =
+    if (opaqueFirstFrame) 1f else smoothstep(p.coerceIn(0f, 1f) / HERO_PAGE_ALPHA_SPAN)
 
 /**
  * R3-FIX9：Hero 转场期间目标页底必须继续使用真实玻璃壁纸底（与落定后一致），
@@ -76,21 +83,21 @@ internal fun heroCoverCornerPx(p: Float, density: Float): Float {
 
 internal fun heroCoverAlpha(p: Float): Float = 1f - heroHandoff(p)
 
-internal fun heroChromeAlpha(p: Float): Float {
+internal fun heroChromeAlpha(p: Float, opaqueFirstFrame: Boolean = false): Float {
     val reveal = smoothstep((p.coerceIn(0f, 1f) - HERO_CHROME_START) / HERO_CHROME_SPAN)
-    return HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA) * reveal
+    return if (opaqueFirstFrame) HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA) * reveal else reveal
 }
 
 /** First-screen rows: index >= 8 uses the same stagger as row 8. */
-internal fun heroRowAlpha(p: Float, index: Int): Float {
+internal fun heroRowAlpha(p: Float, index: Int, opaqueFirstFrame: Boolean = false): Float {
     val t = index.coerceIn(0, 8)
     val start = HERO_ROW_START + t * HERO_ROW_STAGGER
     val reveal = smoothstep((p.coerceIn(0f, 1f) - start) / HERO_ROW_SPAN)
-    return HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA) * reveal
+    return if (opaqueFirstFrame) HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA) * reveal else reveal
 }
 
-internal fun heroRowTranslationY(p: Float, index: Int, density: Float): Float =
-    (1f - heroRowAlpha(p, index)) * HERO_ROW_RISE_DP * density
+internal fun heroRowTranslationY(p: Float, index: Int, density: Float, opaqueFirstFrame: Boolean = false): Float =
+    (1f - heroRowAlpha(p, index, opaqueFirstFrame)) * HERO_ROW_RISE_DP * density
 
 internal fun heroHandoff(p: Float): Float =
     smoothstep((p.coerceIn(0f, 1f) - SHEET_HANDOFF_START) / SHEET_HANDOFF_SPAN)

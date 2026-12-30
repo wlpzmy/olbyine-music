@@ -2190,7 +2190,14 @@ private fun FullCoverPlayerBody(
     androidx.compose.runtime.DisposableEffect(shared) {
         // 展开/收起动画里，封面从迷你条的圆角过渡到直角
         shared.fullCornerPx = 0f
-        onDispose { shared.fullCornerPx = null }
+        // R3-FIX10：全屏播放页顶部下载胶囊改由 PlayerSheetHost 在飞行封面之上复绘。
+        shared.fullCoverTopPill = true
+        onDispose {
+            shared.fullCornerPx = null
+            shared.fullCoverTopPill = false
+            shared.topPillLocalRect = null
+            shared.topPillCoordinates = null
+        }
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalPlayerPageActive provides pageActive) {
         val context = androidx.compose.ui.platform.LocalContext.current
@@ -2282,7 +2289,21 @@ private fun FullCoverPlayerBody(
                 val fullDownload = LocalDownloadTrack.current
                 if (listening == null && fullDownload != null) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp), contentAlignment = Alignment.CenterEnd) {
-                        DownloadInlinePill(LocalTrackDownloadState(track), { fullDownload(track) })
+                        DownloadInlinePill(
+                            LocalTrackDownloadState(track),
+                            { fullDownload(track) },
+                            modifier = Modifier
+                                // R3-FIX10：记录胶囊在播放页本地坐标的占位（不含页面平移）；转场期本实例 alpha=0 只占位，
+                                // 由上层复绘胶囊按同一平移链接管显示，落定 p=1 后原位显示。
+                                .onGloballyPositioned { coords ->
+                                    shared.topPillCoordinates = coords
+                                    val page = shared.pageCoordinates
+                                    if (page != null && page.isAttached) {
+                                        shared.topPillLocalRect = page.localBoundingBoxOf(coords, clipBounds = false)
+                                    }
+                                }
+                                .graphicsLayer { alpha = if (shared.artworkOnPage()) 1f else 0f },
+                        )
                     }
                 }
                 ListenTogetherPlayerStrip()

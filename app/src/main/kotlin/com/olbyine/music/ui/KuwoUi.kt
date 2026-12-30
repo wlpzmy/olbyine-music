@@ -225,6 +225,8 @@ internal fun KuwoScreen(
                         coverRect = origin.coverRect,
                         coverUrl = origin.coverUrl,
                         targetCoverRect = null,
+                        // R3-FIX10：洛雪保留 R3-FIX9 首帧整页不透明，展开第一帧就有内容不白屏。
+                        opaqueFirstFrame = true,
                     ),
                 )
             } else {

@@ -43,7 +43,7 @@ def static_checks():
     add("A-12", "fun edge(" in c.get("Haptics.kt", "") and "onEdgeTick" in c.get("Overscroll.kt", ""), "Haptics.edge 与 Overscroll onEdgeTick 接线")
     add("A-13", "PlaylistHeroSpec" in c.get("PlaylistHeroMath.kt", "") and "PlaylistHeroHost" in c.get("PlaylistHeroHost.kt", ""), "Hero 数学/宿主文件存在")
     host = c.get("PlaylistHeroHost.kt", ""); online = c.get("OnlineUi.kt", ""); over = c.get("Overscroll.kt", "")
-    add("F-01", "alpha = heroChromeAlpha(p)" not in host and "alpha = heroPageAlpha(p)" in host and "LocalHeroProgress" in host
+    add("F-01", "alpha = heroChromeAlpha(p)" not in host and "alpha = heroPageAlpha(p, spec.opaqueFirstFrame)" in host and "LocalHeroProgress" in host
         and ("anchors?.header" in host or "anchors?.heroHeader" in host) and "heroCoverReveal" in host and "heroRowReveal" in host,
         "R3-FIX4：Hero 取消外层整页框/裁剪/缩放，整页只做 heroPageAlpha 浮现；封面用真实 header 锚点；逐元素显现 modifier 存在")
     add("F-02", "heroChromeReveal" in online and "heroCoverReveal" in online and "heroRowReveal" in online
@@ -71,7 +71,7 @@ def static_checks():
     add("F-08", "panelShapeBg" not in host and "panelShapeContent" not in host and "heroPanelRect" not in host
         and "scaleX = s" not in host and "heroScaledCoverRect" not in host and "clip = false" not in host
         and "fun heroPageAlpha(" in phm and "HERO_PAGE_ALPHA_SPAN = 0.55f" in toks
-        and "alpha = heroPageAlpha(p)" in host and "lerpRect(coverOrigin, targetLocal, travel)" in host
+        and "alpha = heroPageAlpha(p, spec.opaqueFirstFrame)" in host and "lerpRect(coverOrigin, targetLocal, travel)" in host
         and "anchors?.heroHeader" in host and "recordHeroLocal" in ch,
         "R3-FIX4：取消外层整页框/裁剪/缩放（无 panelShape/heroPanelRect/scaleX=s）；整页只做 heroPageAlpha 浮现，飞行封面直达页头锚点")
     add("F-09", "NETEASE_SKELETON_DELAY_MS = 420L" in online and "delay(NETEASE_SKELETON_DELAY_MS)" in online
@@ -137,10 +137,17 @@ def static_checks():
         "R3-FIX8：全屏播放页布局安全区只用忽略显隐的稳定 insets（状态栏/挖孔最大 + 导航栏），不跟随系统栏隐藏动画与延迟补回挖孔而末帧跳位；飞行封面不在 p=1 交接前做微回弹缩放")
     # R3-FIX9：洛雪/歌单 Hero 展开首帧有内容不白屏；播放展开封面压暗随同一进度渐变不突变。
     comp = c.get("Components.kt", ""); phm = c.get("PlaylistHeroMath.kt", ""); toks = c.get("IrisMotionTokens.kt", "")
-    add("F-18", "fun heroPageAlpha(" in phm and "internal fun heroPageAlpha(p: Float): Float = 1f" in phm
+    add("F-18", "fun heroPageAlpha(" in phm and "internal fun heroPageAlpha(p: Float, opaqueFirstFrame: Boolean = false): Float" in phm
+        and "if (opaqueFirstFrame) 1f else smoothstep(p.coerceIn(0f, 1f) / HERO_PAGE_ALPHA_SPAN)" in phm
+        and "val opaqueFirstFrame: Boolean = false" in phm
+        and "internal fun heroChromeAlpha(p: Float, opaqueFirstFrame: Boolean = false)" in phm
+        and "internal fun heroRowAlpha(p: Float, index: Int, opaqueFirstFrame: Boolean = false)" in phm
+        and "LocalHeroOpaqueFirstFrame" in host and "heroChromeAlpha(p, opaqueFirstFrame)" in host
+        and "heroRowAlpha(p, index, opaqueFirstFrame)" in host
+        and "opaqueFirstFrame = true" in kuwo and "opaqueFirstFrame = false" in online
         and "fun heroPageSurfaceBypass(" in phm and "HERO_FIRST_FRAME_ALPHA = 0.88f" in toks
         and "internal const val HERO_FIRST_FRAME_ALPHA = 0.88f" in toks
-        and "return HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA)" in phm
+        and "return if (opaqueFirstFrame) HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA) * reveal else reveal" in phm
         and "heroPageSurfaceBypass(transition.value, inHeroHost)" in comp
         and "val inHeroHost = LocalHeroProgress.current != null" in comp
         and "fun playerArtworkDimAlpha(" in pt and "FULL_COVER_PAUSE_DIM = .18f" in pt
@@ -148,7 +155,23 @@ def static_checks():
         and "playerArtworkDimAlpha(shared.progress(), shared.restingDim)" in ps
         and "shared.restingDim = dim" in np and "fullCoverRestingDim(playing)" in np
         and "if (coverDim > 0f) drawRect(Color.Black.copy(alpha = coverDim))" in ps,
-        "R3-FIX9：Hero 展开整页首帧不透明+页内元素首帧可见（alpha>=.88）且转场全程保留真实玻璃壁纸底，杜绝白屏与落定换底；播放封面暂停压暗按展开进度 p 与飞行封面同值渐变，p=1 换手无 18% 突暗")
+        "R3-FIX9+R3-FIX10：洛雪 Hero 保留首帧整页不透明/页内 alpha>=.88/真实玻璃底（不回退白屏修复）；网易云歌单显式走整页渐显（opaqueFirstFrame=false，不再首帧硬切）；播放封面压暗仍按同一进度 p 渐变无突暗")
+    # R3-FIX10：飞行封面保持在页内容之上，但全屏播放页顶栏下载胶囊在转场期由飞行封面之后的上层槽位按同一
+    # 播放页本地占位与同一平移/alpha 链复绘；页面内原胶囊转场期 alpha=0 占位，落定 p=1 原位接管。
+    art_at = ps.find("if (artwork != null && full != null")
+    pages_at = ps.find("Box(pagesLayer)")
+    pill_call_at = ps.find("content = topPillOverlay,")
+    app = c.get("OlbyineApp.kt", ""); np = c.get("NowPlayingUi.kt", "")
+    add("F-19", art_at != -1 and pages_at != -1 and pill_call_at != -1 and pages_at < art_at < pill_call_at
+        and "PlayerTopPillOverlay(" in ps and "shared.topPillLocalRect" in ps
+        and "val dy = playerContentOffsetY(raw, miniTop()) - ov.contentPx" in ps
+        and "alpha = playerContentAlpha(shared.progress())" in ps
+        and "shared.topPillLocalRect = page.localBoundingBoxOf(coords, clipBounds = false)" in np
+        and "alpha = if (shared.artworkOnPage()) 1f else 0f" in np
+        and "shared.fullCoverTopPill = true" in np
+        and "topPillOverlay = if (track != null)" in app
+        and "DownloadInlinePill(LocalTrackDownloadState(track)" in app,
+        "R3-FIX10：播放页飞行封面层之后的顶层槽位按页面内胶囊本地占位、同一平移链与同一 alpha 曲线复绘顶栏下载胶囊；页面内原胶囊转场期 alpha=0 占位、落定 p=1 原位接管，不再被封面羽化切半/叠影")
     return checks
 
 def unit_results(results_dir):

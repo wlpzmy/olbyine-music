@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,10 +59,12 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import com.olbyine.music.ui.motion.SHEET_OVERDRAG_LIMIT_DP
 import com.olbyine.music.ui.motion.MotionTelemetry
 import kotlin.math.sqrt
+import kotlin.math.roundToInt
 
 // R0：播放页弹簧口径（单一来源，临界阻尼零过冲）。pager 仍用 damping=1f 不动。
 internal const val SHEET_OPEN_DAMPING = 1.0f
@@ -191,6 +194,12 @@ internal class SharedArtworkState {
     var featherBottomStart by mutableFloatStateOf(1f)
     /** R3-FIX9：全屏封面静止态压暗（暂停 .18 / 播放 0），由 FullBleedArtwork 写入；飞行封面按同一进度乘算。 */
     var restingDim by mutableFloatStateOf(0f)
+    /** R3-FIX10：全屏播放页顶栏下载胶囊处于全屏封面分支（由 FullCoverPlayerBody 写入）。 */
+    var fullCoverTopPill by mutableStateOf(false)
+    /** R3-FIX10：页面内下载胶囊占位在播放页本地坐标中的边界（不含页面平移），供上层悬浮胶囊同步复绘。 */
+    var topPillLocalRect by mutableStateOf<Rect?>(null)
+    /** R3-FIX10：页面内下载胶囊的布局坐标，父级 pageCoordinates 尚未回调时用于实时换算本地占位。 */
+    var topPillCoordinates: LayoutCoordinates? = null
 }
 
 private enum class DragAxis { UNDECIDED, SHEET, PAGER, REJECTED }
@@ -211,6 +220,8 @@ internal fun PlayerSheetHost(
     miniRow: @Composable () -> Unit,
     artwork: (@Composable () -> Unit)?,
     playerPage: @Composable () -> Unit,
+    /** R3-FIX10：全屏播放页顶栏下载胶囊的“上层复绘”槽位；飞行封面层之后绘制，保证胶囊不被封面羽化压住。 */
+    topPillOverlay: (@Composable () -> Unit)? = null,
     lyricsPage: (@Composable () -> Unit)?,
     infoPage: (@Composable () -> Unit)? = null,
     overlay: @Composable (BackdropSource) -> Unit = {},
@@ -570,9 +581,58 @@ internal fun PlayerSheetHost(
                         },
                 ) { artwork() }
             }
+            // R3-FIX10：全屏播放页展开/拖拽期，顶栏下载胶囊在飞行封面之上按页面同一位置复绘。
+            // 页面内原胶囊在转场期 alpha=0（保留布局占位），落定 p=1 后原位显示，全程只有一颗可见胶囊。
+            if (topPillOverlay != null && shared.fullCoverTopPill) {
+                PlayerTopPillOverlay(
+                    shared = shared,
+                    sheet = sheet,
+                    densityPx = density.density,
+                    miniTop = { currentBounds().top },
+                    edgePull = { edgePull.floatValue },
+                    content = topPillOverlay,
+                )
+            }
         }
         }
     }
+}
+
+/** R3-FIX10：把全屏播放页下载胶囊按页面内占位位置复绘在飞行封面之上；落定 p=1 后交给页面内原胶囊。 */
+@Composable
+private fun PlayerTopPillOverlay(
+    shared: SharedArtworkState,
+    sheet: SpringValue,
+    densityPx: Float,
+    miniTop: () -> Float,
+    edgePull: () -> Float,
+    content: @Composable () -> Unit,
+) {
+    val active by remember(shared) {
+        derivedStateOf {
+            playerContentAlpha(shared.progress()) > 0f && !shared.artworkOnPage()
+        }
+    }
+    if (!active) return
+    Box(
+        Modifier
+            .offset {
+                val page = shared.pageCoordinates
+                val pill = shared.topPillCoordinates
+                val b = if (page != null && pill != null && page.isAttached && pill.isAttached) {
+                    page.localBoundingBoxOf(pill, clipBounds = false)
+                } else {
+                    shared.topPillLocalRect ?: return@offset IntOffset.Zero
+                }
+                val raw = sheet.value
+                val od = if (sheet.dragging && raw > 1f) sheetOverdragPx(raw, miniTop().coerceAtLeast(1f)) else 0f
+                val ov = com.olbyine.music.ui.motion.playerOverdragLayers(od, densityPx, sheet.dragging, raw)
+                // 与页面内胶囊所在层级同一条平移链：页内容贴卡片顶边 + 过拖位移 + 横向越界拉出。
+                val dy = playerContentOffsetY(raw, miniTop()) - ov.contentPx
+                IntOffset((b.left + edgePull()).roundToInt(), (b.top + dy).roundToInt())
+            }
+            .graphicsLayer { alpha = playerContentAlpha(shared.progress()) },
+    ) { content() }
 }
 
 private fun lerpFloat(start: Float, end: Float, fraction: Float) = start + (end - start) * fraction

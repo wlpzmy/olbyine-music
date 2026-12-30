@@ -80,25 +80,54 @@ class IrisR3UnitTest {
     }
 
     @Test fun u06_heroMath() {
-        // R3-FIX9：整页首帧就不透明（禁止整页从 0 淡入造成白屏），页内 chrome/行带首帧可见度下限。
-        for (p in listOf(0f, .1f, .2f, .55f, 1f)) assertEquals(1f, heroPageAlpha(p), 1e-6f)
-        assertEquals(HERO_FIRST_FRAME_ALPHA, heroChromeAlpha(0f), 1e-6f)
+        // R3-FIX10：网易云歌单整页随 p 渐显（不再整页硬切）；洛雪保留 R3-FIX9 首帧整页不透明与页内可见度下限。
+        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
+        assertTrue(heroPageAlpha(.2f) in .25f.. .35f)
+        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
+        assertEquals(1f, heroPageAlpha(1f), 1e-6f)
+        var prevPage = heroPageAlpha(0f)
+        for (i in 1..100) {
+            val a = heroPageAlpha(i / 100f)
+            assertTrue(a >= prevPage - 1e-6f)
+            assertTrue(a - prevPage <= .04f)
+            prevPage = a
+        }
+        for (p in listOf(0f, .1f, .2f, .55f, 1f)) assertEquals(1f, heroPageAlpha(p, opaqueFirstFrame = true), 1e-6f)
+
+        assertEquals(0f, heroChromeAlpha(0f), 1e-6f)
+        assertEquals(0f, heroChromeAlpha(.06f), 1e-6f)
+        assertTrue(heroChromeAlpha(.25f) in .60f.. .80f)
         assertEquals(1f, heroChromeAlpha(.36f), 1e-5f)
         assertEquals(1f, heroChromeAlpha(1f), 1e-6f)
         var prevA = heroChromeAlpha(0f)
-        assertTrue(prevA >= .85f)
         for (i in 1..100) {
             val a = heroChromeAlpha(i / 100f)
             assertTrue(a >= prevA - 1e-6f)
-            assertTrue(a - prevA <= .04f)
+            assertTrue(a - prevA <= .06f)
             prevA = a
         }
-        assertEquals(HERO_FIRST_FRAME_ALPHA, heroRowAlpha(0f, 0), 1e-6f)
-        assertEquals(HERO_FIRST_FRAME_ALPHA, heroRowAlpha(0f, 8), 1e-6f)
-        assertTrue(heroRowAlpha(0f, 0) >= .85f)
-        assertTrue(heroRowAlpha(.25f, 0) > heroRowAlpha(0f, 0))
+
+        assertEquals(HERO_FIRST_FRAME_ALPHA, heroChromeAlpha(0f, opaqueFirstFrame = true), 1e-6f)
+        assertEquals(1f, heroChromeAlpha(.36f, opaqueFirstFrame = true), 1e-5f)
+        assertEquals(1f, heroChromeAlpha(1f, opaqueFirstFrame = true), 1e-6f)
+        var prevOpaque = heroChromeAlpha(0f, opaqueFirstFrame = true)
+        assertTrue(prevOpaque >= .85f)
+        for (i in 1..100) {
+            val a = heroChromeAlpha(i / 100f, opaqueFirstFrame = true)
+            assertTrue(a >= prevOpaque - 1e-6f)
+            assertTrue(a - prevOpaque <= .04f)
+            prevOpaque = a
+        }
+
+        assertEquals(0f, heroRowAlpha(0f, 0), 1e-6f)
+        assertTrue(heroRowAlpha(.25f, 0) in .05f.. .35f)
         assertTrue(heroRowAlpha(.6f, 0) >= .5f)
         assertEquals(1f, heroRowAlpha(1f, 0), 1e-5f)
+        assertEquals(HERO_FIRST_FRAME_ALPHA, heroRowAlpha(0f, 0, opaqueFirstFrame = true), 1e-6f)
+        assertEquals(HERO_FIRST_FRAME_ALPHA, heroRowAlpha(0f, 8, opaqueFirstFrame = true), 1e-6f)
+        assertTrue(heroRowAlpha(0f, 0, opaqueFirstFrame = true) >= .85f)
+        assertTrue(heroRowAlpha(.25f, 0, opaqueFirstFrame = true) > heroRowAlpha(0f, 0, opaqueFirstFrame = true))
+        assertEquals(1f, heroRowAlpha(1f, 0, opaqueFirstFrame = true), 1e-5f)
         assertTrue(heroRowTranslationY(.5f, 3, 3f) <= 12f * 3f)
         assertEquals(0f, heroRowTranslationY(1f, 3, 3f), 1e-5f)
         assertEquals(0f, heroHandoff(.86f), 1e-6f)
@@ -106,6 +135,20 @@ class IrisR3UnitTest {
         assertEquals(0f, smoothstep(-1f), 0f)
         assertEquals(1f, smoothstep(2f), 1f)
         assertEquals(.5f, smoothstep(.5f), 1e-5f)
+    }
+
+    @Test fun u29_heroRevealModeIsPerHost() {
+        // R3-FIX10：同一套 Hero 数学必须按宿主选择显现模式：网易云默认渐显，洛雪显式首帧不透明。
+        val netease = PlaylistHeroSpec("ncm:1", Rect(0f, 0f, 100f, 100f), Rect(10f, 10f, 90f, 90f))
+        assertFalse(netease.opaqueFirstFrame)
+        val kuwo = PlaylistHeroSpec("lx:1", Rect(0f, 0f, 100f, 100f), Rect(10f, 10f, 90f, 90f), opaqueFirstFrame = true)
+        assertTrue(kuwo.opaqueFirstFrame)
+        assertEquals(0f, heroPageAlpha(0f, netease.opaqueFirstFrame), 1e-6f)
+        assertTrue(heroPageAlpha(.2f, netease.opaqueFirstFrame) in .25f.. .35f)
+        assertEquals(1f, heroPageAlpha(.55f, netease.opaqueFirstFrame), 1e-5f)
+        assertEquals(1f, heroPageAlpha(0f, kuwo.opaqueFirstFrame), 0f)
+        assertTrue(heroChromeAlpha(0f, kuwo.opaqueFirstFrame) >= .85f)
+        assertTrue(heroRowAlpha(0f, 0, kuwo.opaqueFirstFrame) >= .85f)
     }
 
     @Test fun u07_originWhitelist() {
@@ -214,12 +257,18 @@ class IrisR3UnitTest {
     }
 
     @Test fun u14_heroRevealNoWholePageFade() {
-        // R3-FIX9：整页首帧不透明且有内容（chrome/行 alpha>=.85）；页头真封面只在末段交接淡入。
-        assertEquals(1f, heroPageAlpha(0f), 0f)
-        assertTrue(heroChromeAlpha(0f) >= .85f)
-        assertTrue(heroRowAlpha(0f, 0) >= .85f)
+        // R3-FIX10：网易云歌单整页渐显，不硬切；洛雪首帧整页不透明且有内容（chrome/行 alpha>=.85）。
+        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
+        assertEquals(0f, heroChromeAlpha(0f), 1e-6f)
+        assertEquals(0f, heroChromeAlpha(.06f), 1e-6f)
+        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
+        assertEquals(1f, heroPageAlpha(0f, opaqueFirstFrame = true), 0f)
+        assertTrue(heroChromeAlpha(0f, opaqueFirstFrame = true) >= .85f)
+        assertTrue(heroRowAlpha(0f, 0, opaqueFirstFrame = true) >= .85f)
         assertEquals(1f, heroChromeAlpha(.36f), 1e-5f)
         assertEquals(1f, heroChromeAlpha(.6f), 0f)
+        assertEquals(1f, heroChromeAlpha(.36f, opaqueFirstFrame = true), 1e-5f)
+        assertEquals(1f, heroChromeAlpha(.6f, opaqueFirstFrame = true), 0f)
         // Hero 宿主内转场全程保持真实玻璃底；非 Hero 才允许走转场 bypass。
         assertFalse(heroPageSurfaceBypass(true, true))
         assertTrue(heroPageSurfaceBypass(true, false))
@@ -311,9 +360,11 @@ class IrisR3UnitTest {
         assertTrue(maxStep > 0.1f)
         assertEquals(targetLocal, flight(SHEET_HANDOFF_START))
         assertEquals(targetLocal, flight(1f))
-        assertEquals(1f, heroPageAlpha(0f), 1e-6f)
+        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
         assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
         assertEquals(1f, heroPageAlpha(1f), 1e-6f)
+        assertEquals(1f, heroPageAlpha(0f, opaqueFirstFrame = true), 1e-6f)
+        assertEquals(1f, heroPageAlpha(1f, opaqueFirstFrame = true), 1e-6f)
         assertTrue(heroCoverAlpha(.86f) == 1f)
         assertTrue(heroCoverAlpha(.9995f) <= .001f)
     }

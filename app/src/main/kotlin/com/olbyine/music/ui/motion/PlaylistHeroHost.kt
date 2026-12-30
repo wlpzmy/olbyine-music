@@ -53,14 +53,18 @@ private class HeroCoverShape : Shape {
 /** Hero progress for the full-screen page; null outside a hero host (standalone pages). */
 internal val LocalHeroProgress = staticCompositionLocalOf<(() -> Float)?> { null }
 
+/** R3-FIX10：当前 Hero 宿主是否按“首帧整页不透明”模式绘制（仅洛雪）；网易云歌单为 false 走整页渐显。 */
+internal val LocalHeroOpaqueFirstFrame = staticCompositionLocalOf { false }
+
 /** Header chrome (back / multi-select / title / action rows / search) reveal. */
 @Composable
 internal fun Modifier.heroChromeReveal(riseDp: Float = 6f): Modifier {
     val progress = LocalHeroProgress.current ?: return this
+    val opaqueFirstFrame = LocalHeroOpaqueFirstFrame.current
     val density = LocalDensity.current.density
     return this.graphicsLayer {
         val p = progress().coerceIn(0f, 1f)
-        val a = heroChromeAlpha(p)
+        val a = heroChromeAlpha(p, opaqueFirstFrame)
         alpha = a
         translationY = (1f - a) * riseDp * density
     }
@@ -71,11 +75,12 @@ internal fun Modifier.heroChromeReveal(riseDp: Float = 6f): Modifier {
 internal fun Modifier.heroRowReveal(index: Int): Modifier {
     if (index > 8) return this
     val progress = LocalHeroProgress.current ?: return this
+    val opaqueFirstFrame = LocalHeroOpaqueFirstFrame.current
     val density = LocalDensity.current.density
     return this.graphicsLayer {
         val p = progress().coerceIn(0f, 1f)
-        alpha = heroRowAlpha(p, index)
-        translationY = heroRowTranslationY(p, index, density)
+        alpha = heroRowAlpha(p, index, opaqueFirstFrame)
+        translationY = heroRowTranslationY(p, index, density, opaqueFirstFrame)
     }
 }
 
@@ -118,15 +123,19 @@ internal fun PlaylistHeroHost(
         val targetLocal = anchors?.heroHeader
             ?: spec.targetCoverRect?.translate(-ox, -oy)
             ?: fallbackTarget
-        // R3-FIX9：整页首帧即不透明、目标页底保持真实玻璃底；页内 chrome/行带可见度下限轻微浮现，
-        // 第一帧就有完整标题/按钮/歌曲行，不会再出现浅色空白页或落定换底。
-        CompositionLocalProvider(LocalHeroProgress provides progress, LocalHeroPageRoot provides pageRoot) {
+        // R3-FIX9/R3-FIX10：洛雪（opaqueFirstFrame=true）整页首帧即不透明、页内 chrome/行下限 .88，
+        // 第一帧就有内容不白屏；网易云歌单（false）整页随 p 平滑浮现，不硬切。所有 Hero 页底保持真实玻璃底。
+        CompositionLocalProvider(
+            LocalHeroProgress provides progress,
+            LocalHeroOpaqueFirstFrame provides spec.opaqueFirstFrame,
+            LocalHeroPageRoot provides pageRoot,
+        ) {
             Box(
                 Modifier.fillMaxSize()
                     .onGloballyPositioned { pageRoot.attach(it) }
                     .graphicsLayer {
                         val p = progress().coerceIn(0f, 1f)
-                        alpha = heroPageAlpha(p)
+                        alpha = heroPageAlpha(p, spec.opaqueFirstFrame)
                     },
             ) { content() }
         }

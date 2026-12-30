@@ -196,6 +196,8 @@ internal fun NeteaseScreen(
                         coverRect = origin.coverRect,
                         coverUrl = coverUrl,
                         targetCoverRect = null,
+                        // R3-FIX10：网易云歌单走整页平滑浮现，禁止首帧整页硬切盖掉源列表。
+                        opaqueFirstFrame = false,
                     ),
                 )
             } else {

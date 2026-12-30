@@ -1659,6 +1659,15 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     artwork = if (track != null) {
                         { TrackArtwork(track.copy(coverPath = playerCoverPath ?: track.coverPath), Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE) }
                     } else null,
+                    // R3-FIX10：全屏播放页转场期间，下载胶囊由 PlayerSheetHost 在飞行封面之上按占位位置复绘。
+                    topPillOverlay = if (track != null) {
+                        {
+                            val fullDownload = LocalDownloadTrack.current
+                            if (listeningInfo == null && fullDownload != null) {
+                                DownloadInlinePill(LocalTrackDownloadState(track), { fullDownload(track) })
+                            }
+                        }
+                    } else null,
                     playerPage = {
                         androidx.compose.runtime.CompositionLocalProvider(LocalLxFavorites provides viewModel.lxPlaylists.favoriteIdsFlow) {
                         PlayerPage(
