@@ -1019,6 +1019,8 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                             theme = animeTheme,
                             dark = baseDark,
                             scrim = MaterialTheme.colorScheme.background,
+                            // R3-FIX14：主界面全屏动漫背景封顶 30fps，不跟随 185Hz 重画整张插画+粒子。
+                            ambient = true,
                         )
                     }
                     else -> {

@@ -89,7 +89,7 @@ import com.olbyine.music.data.KuwoPlaylist
 import com.olbyine.music.data.KuwoSong
 import com.olbyine.music.data.LxPlaylist
 import com.olbyine.music.data.StartPageCatalog
-import com.olbyine.music.ui.motion.PlaylistHeroSpec
+import com.olbyine.music.ui.motion.sharedPlaylistHeroSpec
 import com.olbyine.music.ui.motion.PlaylistOriginCache
 import com.olbyine.music.ui.motion.heroChromeReveal
 import com.olbyine.music.ui.motion.heroCoverReveal
@@ -219,16 +219,11 @@ internal fun KuwoScreen(
             if (origin != null) {
                 pages.pushFromHero(
                     route,
-                    PlaylistHeroSpec(
+                    // R3-FIX14：洛雪不再走任何私有转场，直接复用网易云同一份 Hero 规格与时间线。
+                    sharedPlaylistHeroSpec(
                         playlistId = route.key,
-                        cardRect = origin.cardRect,
-                        coverRect = origin.coverRect,
+                        origin = origin,
                         coverUrl = origin.coverUrl,
-                        targetCoverRect = null,
-                        // R3-FIX10：洛雪保留 R3-FIX9 首帧整页不透明，展开第一帧就有内容不白屏。
-                        opaqueFirstFrame = true,
-                        // R3-FIX12：洛雪页头真实封面作为唯一实例随整页一体显隐，不再叠加飞行封面。
-                        integratedCover = true,
                     ),
                 )
             } else {

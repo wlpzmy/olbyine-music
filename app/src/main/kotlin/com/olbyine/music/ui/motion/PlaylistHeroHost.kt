@@ -1,6 +1,9 @@
 /*
  * Modified for Olbyine (R3, 2026-12-29): playlist shared-element host.
  *
+ * R3-FIX14, 2026-12-30: 网易云与洛雪共用这一条 Hero 时间线；移除了 opaqueFirstFrame / integratedCover
+ * 两个宿主私有开关，整页 alpha、飞行封面、页头封面交接、chrome/行 stagger 全端完全一致。
+ *
  * Fixed for Olbyine (R3-FIX4, 2026-12-29):
  *   - Removed the outer page-frame transition completely: no Layer 0 tint, no Layer 1 opaque
  *     rounded panel and no Layer 2 clipped/scaled full-page panel. The recording showed that
@@ -53,21 +56,14 @@ private class HeroCoverShape : Shape {
 /** Hero progress for the full-screen page; null outside a hero host (standalone pages). */
 internal val LocalHeroProgress = staticCompositionLocalOf<(() -> Float)?> { null }
 
-/** R3-FIX10：当前 Hero 宿主是否按“首帧整页不透明”模式绘制（仅洛雪）；网易云歌单为 false 走整页渐显。 */
-internal val LocalHeroOpaqueFirstFrame = staticCompositionLocalOf { false }
-
-/** R3-FIX12：洛雪单封面一体模式；页头真实封面是唯一实例，不绘制独立飞行 overlay。 */
-internal val LocalHeroIntegratedCover = staticCompositionLocalOf { false }
-
 /** Header chrome (back / multi-select / title / action rows / search) reveal. */
 @Composable
 internal fun Modifier.heroChromeReveal(riseDp: Float = 6f): Modifier {
     val progress = LocalHeroProgress.current ?: return this
-    val opaqueFirstFrame = LocalHeroOpaqueFirstFrame.current
     val density = LocalDensity.current.density
     return this.graphicsLayer {
         val p = progress().coerceIn(0f, 1f)
-        val a = heroChromeAlpha(p, opaqueFirstFrame)
+        val a = heroChromeAlpha(p)
         alpha = a
         translationY = (1f - a) * riseDp * density
     }
@@ -78,12 +74,11 @@ internal fun Modifier.heroChromeReveal(riseDp: Float = 6f): Modifier {
 internal fun Modifier.heroRowReveal(index: Int): Modifier {
     if (index > 8) return this
     val progress = LocalHeroProgress.current ?: return this
-    val opaqueFirstFrame = LocalHeroOpaqueFirstFrame.current
     val density = LocalDensity.current.density
     return this.graphicsLayer {
         val p = progress().coerceIn(0f, 1f)
-        alpha = heroRowAlpha(p, index, opaqueFirstFrame)
-        translationY = heroRowTranslationY(p, index, density, opaqueFirstFrame)
+        alpha = heroRowAlpha(p, index)
+        translationY = heroRowTranslationY(p, index, density)
     }
 }
 
@@ -91,10 +86,9 @@ internal fun Modifier.heroRowReveal(index: Int): Modifier {
 @Composable
 internal fun Modifier.heroCoverReveal(): Modifier {
     val progress = LocalHeroProgress.current ?: return this
-    val integratedCover = LocalHeroIntegratedCover.current
     return this.graphicsLayer {
         val p = progress().coerceIn(0f, 1f)
-        alpha = heroHeaderCoverAlpha(p, integratedCover)
+        alpha = heroHeaderCoverAlpha(p)
     }
 }
 
@@ -103,7 +97,6 @@ internal fun PlaylistHeroHost(
     spec: PlaylistHeroSpec,
     progress: () -> Float,
     modifier: Modifier = Modifier,
-    leaving: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -128,12 +121,10 @@ internal fun PlaylistHeroHost(
         val targetLocal = anchors?.heroHeader
             ?: spec.targetCoverRect?.translate(-ox, -oy)
             ?: fallbackTarget
-        // R3-FIX9/R3-FIX10：洛雪（opaqueFirstFrame=true）整页首帧即不透明、页内 chrome/行下限 .88，
-        // 第一帧就有内容不白屏；网易云歌单（false）整页随 p 平滑浮现，不硬切。所有 Hero 页底保持真实玻璃底。
+        // R3-FIX14：无论网易云还是洛雪，整页/封面/行标题都走同一套 PlaylistHeroHost 时间线；
+        // 页底在 Hero 期间保持真实玻璃底（heroPageSurfaceBypass）。
         CompositionLocalProvider(
             LocalHeroProgress provides progress,
-            LocalHeroOpaqueFirstFrame provides spec.opaqueFirstFrame,
-            LocalHeroIntegratedCover provides spec.integratedCover,
             LocalHeroPageRoot provides pageRoot,
         ) {
             Box(
@@ -141,12 +132,12 @@ internal fun PlaylistHeroHost(
                     .onGloballyPositioned { pageRoot.attach(it) }
                     .graphicsLayer {
                         val p = progress().coerceIn(0f, 1f)
-                        alpha = heroPageAlpha(p, spec.opaqueFirstFrame, leaving)
+                        alpha = heroPageAlpha(p)
                     },
             ) { content() }
         }
         // 只保留“封面图标运动”：一个真实封面从列表卡片矩形飞到实测的 112dp 页头封面矩形。
-        if (!spec.integratedCover && spec.coverUrl != null && coverOrigin.width > 0f) {
+        if (spec.coverUrl != null && coverOrigin.width > 0f) {
             val baseW = coverOrigin.width
             val baseH = coverOrigin.height
             Box(
@@ -158,8 +149,8 @@ internal fun PlaylistHeroHost(
                             alpha = 0f
                             return@graphicsLayer
                         }
-                        // p<.86 从原卡封面飞到页头封面最终位置；p>=.86 锁在同一矩形上，
-                        // 与 heroCoverReveal 的页面封面同点渐变交接。
+                        // R3-FIX14：p<.86 从原卡封面飞到页头封面最终位置；p>=.86 锁在同一矩形上，
+                        // 与 heroCoverReveal 的页头真实封面同点渐变交接（网易云/洛雪同一套）。
                         val travel = smoothstep((p / SHEET_HANDOFF_START).coerceIn(0f, 1f))
                         val rect = lerpRect(coverOrigin, targetLocal, travel)
                         // R3-FIX5：缩放必须绕左上角；默认 transformOrigin 是中心，封面缩放时会整体
@@ -174,7 +165,7 @@ internal fun PlaylistHeroHost(
                         coverShape.radius = r
                         shape = coverShape
                         clip = true
-                        alpha = heroFlyingCoverAlpha(p, spec.integratedCover)
+                        alpha = heroFlyingCoverAlpha(p)
                     },
             ) {
                 UrlImage(spec.coverUrl, Modifier.fillMaxSize())

@@ -209,7 +209,11 @@ internal fun ThemeDesignBackdrop(id: String, storedAccent: Long, viewModel: Main
     LaunchedEffect(shown.accent) { if (shown.accent != storedAccent) viewModel.setThemeDesign(id, shown.accent) }
     val model = rememberLockModel()
     Box(Modifier.fillMaxSize()) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalLockPreview provides true) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalLockPreview provides true,
+            // R3-FIX14：应用主界面背景按 30fps 环境节流，不再按 185Hz 重画整屏主题层树。
+            LocalAmbientDesign provides true,
+        ) {
             ScaledDesign(shown, model, interactive = false, ambient = true)
         }
         // 盖一层界面底色，列表文字在图上也清楚

@@ -1,6 +1,7 @@
 package com.olbyine.music.ui
 
 import android.graphics.Bitmap
+import androidx.lifecycle.repeatOnLifecycle
 import android.graphics.LinearGradient
 import android.graphics.RadialGradient
 import android.graphics.Shader
@@ -30,6 +31,8 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.olbyine.music.ui.motion.IdleCpuBudget
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -66,6 +69,11 @@ internal fun AnimeBackdrop(
     modifier: Modifier = Modifier,
     animated: Boolean = true,
     scrim: Color? = null,
+    /**
+     * R3-FIX14：作为全屏环境背景时按 30fps 节流（主界面 / 主题背景）；
+     * 锁屏、播放页等前景画布保持逐帧动画。
+     */
+    ambient: Boolean = false,
 ) {
     val reduce = LocalReduceMotion.current
     val density = LocalDensity.current.density
@@ -92,10 +100,22 @@ internal fun AnimeBackdrop(
         val moving = animated && !static && !LocalMotionPaused.current
         val clock = remember { androidx.compose.runtime.mutableFloatStateOf(12f) }
         if (moving) {
-            androidx.compose.runtime.LaunchedEffect(Unit) {
+            val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+            val ambientMs = if (ambient) IdleCpuBudget.AMBIENT_FRAME_MS else 0L
+            androidx.compose.runtime.LaunchedEffect(ambientMs) {
                 // 从上次停下的时刻接着走，被盖住再露出来时画面不会跳
                 val start = System.nanoTime() - ((clock.floatValue - 12f) * 1e9f).toLong()
-                while (true) androidx.compose.runtime.withFrameNanos { clock.floatValue = 12f + (it - start) / 1e9f }
+                if (ambientMs > 0L) {
+                    // R3-FIX14：全屏环境背景不再 185Hz 逐帧重画整张插画 + 粒子；30fps 固定间隔且后台 0 唤醒。
+                    lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                        while (true) {
+                            delay(ambientMs)
+                            clock.floatValue = 12f + (System.nanoTime() - start) / 1e9f
+                        }
+                    }
+                } else {
+                    while (true) androidx.compose.runtime.withFrameNanos { clock.floatValue = 12f + (it - start) / 1e9f }
+                }
             }
         }
         val image = still

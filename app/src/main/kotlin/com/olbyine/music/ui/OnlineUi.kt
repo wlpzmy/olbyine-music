@@ -190,14 +190,11 @@ internal fun NeteaseScreen(
             if (origin != null) {
                 pages.pushFromHero(
                     open,
-                    com.olbyine.music.ui.motion.PlaylistHeroSpec(
+                    // R3-FIX14：与洛雪共用同一份 Hero 规格构造与同一条时间线。
+                    com.olbyine.music.ui.motion.sharedPlaylistHeroSpec(
                         playlistId = open.id.toString(),
-                        cardRect = origin.cardRect,
-                        coverRect = origin.coverRect,
+                        origin = origin,
                         coverUrl = coverUrl,
-                        targetCoverRect = null,
-                        // R3-FIX10：网易云歌单走整页平滑浮现，禁止首帧整页硬切盖掉源列表。
-                        opaqueFirstFrame = false,
                     ),
                 )
             } else {

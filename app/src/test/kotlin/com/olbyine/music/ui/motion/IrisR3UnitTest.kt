@@ -84,7 +84,7 @@ class IrisR3UnitTest {
     }
 
     @Test fun u06_heroMath() {
-        // R3-FIX10：网易云歌单整页随 p 渐显（不再整页硬切）；洛雪保留 R3-FIX9 首帧整页不透明与页内可见度下限。
+        // R3-FIX14：网易云与洛雪共用同一条 Hero 时间线：整页渐显、chrome/row 同点 staggered 显现。
         assertEquals(0f, heroPageAlpha(0f), 1e-6f)
         assertTrue(heroPageAlpha(.2f) in .25f.. .35f)
         assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
@@ -96,7 +96,6 @@ class IrisR3UnitTest {
             assertTrue(a - prevPage <= .04f)
             prevPage = a
         }
-        for (p in listOf(0f, .1f, .2f, .55f, 1f)) assertEquals(1f, heroPageAlpha(p, opaqueFirstFrame = true), 1e-6f)
 
         assertEquals(0f, heroChromeAlpha(0f), 1e-6f)
         assertEquals(0f, heroChromeAlpha(.06f), 1e-6f)
@@ -111,27 +110,10 @@ class IrisR3UnitTest {
             prevA = a
         }
 
-        assertEquals(HERO_FIRST_FRAME_ALPHA, heroChromeAlpha(0f, opaqueFirstFrame = true), 1e-6f)
-        assertEquals(1f, heroChromeAlpha(.36f, opaqueFirstFrame = true), 1e-5f)
-        assertEquals(1f, heroChromeAlpha(1f, opaqueFirstFrame = true), 1e-6f)
-        var prevOpaque = heroChromeAlpha(0f, opaqueFirstFrame = true)
-        assertTrue(prevOpaque >= .85f)
-        for (i in 1..100) {
-            val a = heroChromeAlpha(i / 100f, opaqueFirstFrame = true)
-            assertTrue(a >= prevOpaque - 1e-6f)
-            assertTrue(a - prevOpaque <= .04f)
-            prevOpaque = a
-        }
-
         assertEquals(0f, heroRowAlpha(0f, 0), 1e-6f)
         assertTrue(heroRowAlpha(.25f, 0) in .05f.. .35f)
         assertTrue(heroRowAlpha(.6f, 0) >= .5f)
         assertEquals(1f, heroRowAlpha(1f, 0), 1e-5f)
-        assertEquals(HERO_FIRST_FRAME_ALPHA, heroRowAlpha(0f, 0, opaqueFirstFrame = true), 1e-6f)
-        assertEquals(HERO_FIRST_FRAME_ALPHA, heroRowAlpha(0f, 8, opaqueFirstFrame = true), 1e-6f)
-        assertTrue(heroRowAlpha(0f, 0, opaqueFirstFrame = true) >= .85f)
-        assertTrue(heroRowAlpha(.25f, 0, opaqueFirstFrame = true) > heroRowAlpha(0f, 0, opaqueFirstFrame = true))
-        assertEquals(1f, heroRowAlpha(1f, 0, opaqueFirstFrame = true), 1e-5f)
         assertTrue(heroRowTranslationY(.5f, 3, 3f) <= 12f * 3f)
         assertEquals(0f, heroRowTranslationY(1f, 3, 3f), 1e-5f)
         assertEquals(0f, heroHandoff(.86f), 1e-6f)
@@ -141,18 +123,21 @@ class IrisR3UnitTest {
         assertEquals(.5f, smoothstep(.5f), 1e-5f)
     }
 
-    @Test fun u29_heroRevealModeIsPerHost() {
-        // R3-FIX10：同一套 Hero 数学必须按宿主选择显现模式：网易云默认渐显，洛雪显式首帧不透明。
-        val netease = PlaylistHeroSpec("ncm:1", Rect(0f, 0f, 100f, 100f), Rect(10f, 10f, 90f, 90f))
-        assertFalse(netease.opaqueFirstFrame)
-        val kuwo = PlaylistHeroSpec("lx:1", Rect(0f, 0f, 100f, 100f), Rect(10f, 10f, 90f, 90f), opaqueFirstFrame = true)
-        assertTrue(kuwo.opaqueFirstFrame)
-        assertEquals(0f, heroPageAlpha(0f, netease.opaqueFirstFrame), 1e-6f)
-        assertTrue(heroPageAlpha(.2f, netease.opaqueFirstFrame) in .25f.. .35f)
-        assertEquals(1f, heroPageAlpha(.55f, netease.opaqueFirstFrame), 1e-5f)
-        assertEquals(1f, heroPageAlpha(0f, kuwo.opaqueFirstFrame), 0f)
-        assertTrue(heroChromeAlpha(0f, kuwo.opaqueFirstFrame) >= .85f)
-        assertTrue(heroRowAlpha(0f, 0, kuwo.opaqueFirstFrame) >= .85f)
+    @Test fun u29_heroSpecIsHostAgnostic() {
+        // R3-FIX14：删除按宿主分叉的显现模式；两端共用 sharedPlaylistHeroSpec，时间线完全同源。
+        val origin = PlaylistOrigin("lx:1", Rect(0f, 0f, 100f, 100f), Rect(10f, 10f, 90f, 90f), "cover.jpg", 1L)
+        val kuwo = sharedPlaylistHeroSpec("lx:1", origin, origin.coverUrl)
+        val netease = sharedPlaylistHeroSpec("ncm:1", origin, origin.coverUrl)
+        assertEquals(kuwo.copy(playlistId = "ncm:1"), netease)
+        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
+        assertTrue(heroPageAlpha(.2f) in .25f.. .35f)
+        assertEquals(1f, heroPageAlpha(.55f), 1e-5f)
+        assertEquals(0f, heroChromeAlpha(0f), 1e-6f)
+        assertEquals(0f, heroRowAlpha(0f, 0), 1e-6f)
+        // 展开首帧由飞行封面完整接住源卡，页头真实封面 .86..1 才接手。
+        assertEquals(1f, heroFlyingCoverAlpha(0f), 1e-6f)
+        assertEquals(0f, heroHeaderCoverAlpha(.86f), 1e-6f)
+        assertEquals(1f, heroHeaderCoverAlpha(1f), 1e-6f)
     }
 
     @Test fun u07_originWhitelist() {
@@ -261,18 +246,13 @@ class IrisR3UnitTest {
     }
 
     @Test fun u14_heroRevealNoWholePageFade() {
-        // R3-FIX10：网易云歌单整页渐显，不硬切；洛雪首帧整页不透明且有内容（chrome/行 alpha>=.85）。
+        // R3-FIX14：两端都走同一整页渐显 + chrome/row stagger；不再按宿主分支。
         assertEquals(0f, heroPageAlpha(0f), 1e-6f)
         assertEquals(0f, heroChromeAlpha(0f), 1e-6f)
         assertEquals(0f, heroChromeAlpha(.06f), 1e-6f)
         assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
-        assertEquals(1f, heroPageAlpha(0f, opaqueFirstFrame = true), 0f)
-        assertTrue(heroChromeAlpha(0f, opaqueFirstFrame = true) >= .85f)
-        assertTrue(heroRowAlpha(0f, 0, opaqueFirstFrame = true) >= .85f)
         assertEquals(1f, heroChromeAlpha(.36f), 1e-5f)
         assertEquals(1f, heroChromeAlpha(.6f), 0f)
-        assertEquals(1f, heroChromeAlpha(.36f, opaqueFirstFrame = true), 1e-5f)
-        assertEquals(1f, heroChromeAlpha(.6f, opaqueFirstFrame = true), 0f)
         // Hero 宿主内转场全程保持真实玻璃底；非 Hero 才允许走转场 bypass。
         assertFalse(heroPageSurfaceBypass(true, true))
         assertTrue(heroPageSurfaceBypass(true, false))
@@ -367,8 +347,7 @@ class IrisR3UnitTest {
         assertEquals(0f, heroPageAlpha(0f), 1e-6f)
         assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
         assertEquals(1f, heroPageAlpha(1f), 1e-6f)
-        assertEquals(1f, heroPageAlpha(0f, opaqueFirstFrame = true), 1e-6f)
-        assertEquals(1f, heroPageAlpha(1f, opaqueFirstFrame = true), 1e-6f)
+        assertEquals(1f, heroPageAlpha(0f) + heroFlyingCoverAlpha(0f), 1e-6f)
         assertTrue(heroCoverAlpha(.86f) == 1f)
         assertTrue(heroCoverAlpha(.9995f) <= .001f)
     }
@@ -662,45 +641,47 @@ class IrisR3UnitTest {
     }
 
 
-    @Test fun u31_kuwoSingleCoverIntegratedHero() {
-        // R3-FIX12：洛雪单封面一体转场——页头真实封面是唯一实例，不组合独立飞行 overlay；
-        // 展开首帧整页不透明（保留 R3-FIX9），收起整页连同封面按 p 连续淡出。
-        val kuwo = PlaylistHeroSpec(
-            "lx:1", Rect(205f, 318f, 380f, 497f), Rect(205f, 318f, 380f, 497f),
-            coverUrl = "cover.jpg", opaqueFirstFrame = true, integratedCover = true,
+    @Test fun u31_kuwoAndNeteaseShareExactHeroTimeline() {
+        // R3-FIX14：洛雪与网易云只允许通过同一份 sharedPlaylistHeroSpec + 同一条 Hero 曲线转场，
+        // 不再存在洛雪专属 opaqueFirstFrame / integratedCover 分支。
+        val origin = PlaylistOrigin(
+            playlistId = "lx:1",
+            cardRect = Rect(205f, 318f, 380f, 497f),
+            coverRect = Rect(205f, 318f, 380f, 497f),
+            coverUrl = "cover.jpg",
+            recordedAt = 123L,
         )
-        val netease = PlaylistHeroSpec("ncm:1", Rect(0f, 0f, 100f, 100f), Rect(10f, 10f, 90f, 90f))
-        assertTrue(kuwo.opaqueFirstFrame)
-        assertTrue(kuwo.integratedCover)
-        assertFalse(netease.integratedCover)
+        val kuwo = sharedPlaylistHeroSpec("lx:1", origin, "cover.jpg")
+        val netease = sharedPlaylistHeroSpec("ncm:1", origin, "cover.jpg")
+        assertEquals(kuwo.copy(playlistId = "ncm:1"), netease)
+        assertEquals(Rect(205f, 318f, 380f, 497f), kuwo.coverRect)
 
-        // 洛雪：页头封面从 p=0 到 p=1 恒为 1（唯一封面随整页 alpha），独立飞行封面恒 0（不组合第二实例）。
-        for (p in listOf(0f, .1f, .5f, .86f, .999f, 1f)) {
-            assertEquals(1f, heroHeaderCoverAlpha(p, kuwo.integratedCover), 1e-6f)
-            assertEquals(0f, heroFlyingCoverAlpha(p, kuwo.integratedCover), 1e-6f)
+        // 整页 alpha 与网易云一致：p=0 透明由飞行封面接住源卡；p=.55 完全显现；p=1 完整。
+        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
+        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
+        assertEquals(1f, heroPageAlpha(1f), 1e-6f)
+        assertEquals(0f, heroChromeAlpha(0f), 1e-6f)
+        assertEquals(0f, heroRowAlpha(0f, 0), 1e-6f)
+        // 飞行封面 p=0 从源卡完整出发，p .86 时页头封面仍未出现，二者在 .86..1 严格守恒交接。
+        assertEquals(1f, heroFlyingCoverAlpha(0f), 1e-6f)
+        assertEquals(0f, heroHeaderCoverAlpha(0.86f), 1e-6f)
+        assertEquals(1f, heroFlyingCoverAlpha(0.86f), 1e-6f)
+        assertEquals(1f, heroHeaderCoverAlpha(1f), 1e-6f)
+        assertEquals(0f, heroFlyingCoverAlpha(1f), 1e-6f)
+        for (i in 0..100) {
+            val p = 0.86f + 0.14f * i / 100f
+            assertEquals(1f, heroHeaderCoverAlpha(p) + heroFlyingCoverAlpha(p), 1e-4f)
         }
-        // 网易云保留原有 .86..1 飞行封面与页头封面同点交接，不受影响。
-        assertEquals(0f, heroHeaderCoverAlpha(.86f, netease.integratedCover), 1e-6f)
-        assertEquals(1f, heroHeaderCoverAlpha(1f, netease.integratedCover), 1e-6f)
-        assertTrue(heroFlyingCoverAlpha(.86f, netease.integratedCover) == 1f)
-        assertTrue(heroFlyingCoverAlpha(.9995f, netease.integratedCover) <= .001f)
-
-        // 洛雪展开（leaving=false）第一帧整页即不透明，不回退白屏修复。
-        for (p in listOf(0f, .1f, .55f, 1f)) assertEquals(1f, heroPageAlpha(p, true, leaving = false), 1e-6f)
-        // 洛雪收起（leaving=true）：整页+单封面随 p 连续淡出，p=1 恰 1、p=0 恰 0，无冻结硬切、无残影。
-        assertEquals(1f, heroPageAlpha(1f, true, leaving = true), 1e-6f)
-        assertEquals(0f, heroPageAlpha(0f, true, leaving = true), 1e-6f)
-        var prev = heroPageAlpha(0f, true, leaving = true)
+        // 整页/飞行/页头 alpha 全程连续且单调，无硬切、无回退。
+        var prevPage = heroPageAlpha(0f)
         for (i in 1..100) {
-            val a = heroPageAlpha(i / 100f, true, leaving = true)
-            assertTrue(a >= prev - 1e-6f)
-            assertTrue(a - prev <= .04f)
-            prev = a
+            val p = i / 100f
+            val a = heroPageAlpha(p)
+            assertTrue(a >= prevPage - 1e-6f)
+            assertTrue(a - prevPage <= .06f)
+            prevPage = a
         }
-        assertEquals(0f, heroPageAlpha(0f, false, leaving = true), 1e-6f)
-        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN, false, leaving = true), 1e-5f)
     }
-
 
     @Test fun u32_idleHomeAnimationBudgetBounded() {
         // R3-FIX13：首页常驻动画不得按 185Hz 逐帧空转；播放中降到 30fps，暂停/后台为 0 次唤醒。
@@ -717,6 +698,27 @@ class IrisR3UnitTest {
         assertEquals(33L, IdleCpuBudget.EQUALIZER_FRAME_MS)
         assertTrue(IdleCpuBudget.COMPOSER_ENRICH_BATCH <= 8)
         assertTrue(IdleCpuBudget.COMPOSER_ENRICH_IDLE_DELAY_MS >= 30_000L)
+    }
+
+    @Test fun u33_ambientThemeBackgroundBudgetBounded() {
+        // R3-FIX14：主界面主题/动漫背景不得按 185Hz 重画整屏层树与粒子；环境模式封顶 30fps，
+        // 静态主题 0 时钟，暂停/后台 0 唤醒。旧代码仅主题时钟 + 粒子时钟两路就达 370 次/秒。
+        val window = 30_000L
+        assertEquals(33L, IdleCpuBudget.AMBIENT_FRAME_MS)
+        assertEquals(2, IdleCpuBudget.AMBIENT_BACKGROUND_STREAMS)
+        val oldOneStream = IdleCpuBudget.vsyncTicksInWindow(window, 185)
+        val newOneStream = IdleCpuBudget.throttledTicksInWindow(window, IdleCpuBudget.AMBIENT_FRAME_MS)
+        assertEquals(5_550, oldOneStream)
+        assertEquals(909, newOneStream)
+        assertTrue(oldOneStream >= newOneStream * 6)
+        val oldThemeWithAnime = oldOneStream * IdleCpuBudget.AMBIENT_BACKGROUND_STREAMS
+        val newWorstMixed = newOneStream * IdleCpuBudget.AMBIENT_BACKGROUND_STREAMS
+        assertEquals(11_100, oldThemeWithAnime)
+        assertEquals(1_818, newWorstMixed)
+        assertTrue(oldThemeWithAnime >= newWorstMixed * 6)
+        // 星夜主题只有动漫场景时钟（画布层时钟被层过滤关闭），实测预算 1 路 = 909/30s。
+        assertEquals(909, IdleCpuBudget.activeTicksInWindow(window, IdleCpuBudget.AMBIENT_FRAME_MS, active = true))
+        assertEquals(0, IdleCpuBudget.activeTicksInWindow(window, IdleCpuBudget.AMBIENT_FRAME_MS, active = false))
     }
 
 }

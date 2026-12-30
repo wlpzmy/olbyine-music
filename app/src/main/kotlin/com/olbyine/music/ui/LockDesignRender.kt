@@ -94,8 +94,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
 import com.olbyine.music.data.LockScreenPrefs
 import com.olbyine.music.playback.AudioEnergy
+import com.olbyine.music.ui.motion.IdleCpuBudget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -126,7 +128,9 @@ internal fun LockDesignCanvas(
     canvasW: Float = CanvasW,
     canvasH: Float = CanvasH,
 ) {
-    val clock = rememberDesignClock(introKey)
+    // R3-FIX14：只有存在设计时钟驱动的层（anim/react/intro）才启动画布时钟；纯静态/仅动漫场景主题 0 唤醒。
+    val clockDriven = remember(design.layers) { design.layers.any(::layerNeedsDesignClock) }
+    val clock = rememberDesignClock(introKey, clockDriven)
     // 只有用到混合模式的图层才需要整屏离屏缓冲；否则每帧白白多画一整屏
     val blending = remember(design.layers) { design.layers.any { it.visible && blendOf(it.s("blend")) != null } }
     BoxWithConstraints(
@@ -148,22 +152,44 @@ internal fun LockDesignCanvas(
 /** 为 true 时设计只画一帧静止画面（列表缩略图用），不跑任何逐帧循环。 */
 internal val LocalStaticDesign = androidx.compose.runtime.staticCompositionLocalOf { false }
 
+/**
+ * R3-FIX14：应用主界面背景里的主题设计画布。
+ * true 时画布时钟封顶 30fps、按生命周期 RESUMED 才走；锁屏/播放页/设计器仍保持逐帧。
+ */
+internal val LocalAmbientDesign = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** 该层是否需要画布时钟驱动（anim/react/intro）；ANIME 场景与 VINYL/CLOCK/PROGRESS 各有自己的时钟。 */
+internal fun layerNeedsDesignClock(layer: DesignLayer): Boolean =
+    layer.visible && (layer.s("anim") != "none" || layer.s("react") != "none" || layer.s("intro") != "none")
+
 /** 画布共用的时钟（秒），只在绘制阶段读取。 */
 @Composable
-private fun rememberDesignClock(key: Int): State<Float> {
+private fun rememberDesignClock(key: Int, enabled: Boolean = true): State<Float> {
     val static = LocalStaticDesign.current
     val time = remember { mutableFloatStateOf(if (static) 30f else 0f) }
     val paused = LocalMotionPaused.current
+    val ambient = LocalAmbientDesign.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val lastKey = remember { intArrayOf(key) }
-    if (!static) LaunchedEffect(key, paused) {
+    if (!static) LaunchedEffect(key, paused, ambient, enabled) {
         if (lastKey[0] != key) {
             lastKey[0] = key
             time.floatValue = 0f
         }
-        if (paused) return@LaunchedEffect
+        if (paused || !enabled) return@LaunchedEffect
         // 暂停（被盖住）后从停下的时刻接着走
         val start = System.nanoTime() - (time.floatValue * 1e9f).toLong()
-        while (true) withFrameNanos { time.floatValue = (it - start) / 1e9f }
+        if (ambient) {
+            // R3-FIX14：主题背景不再按 185Hz 重画整屏层树；30fps 固定间隔且后台 0 唤醒。
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                while (true) {
+                    delay(IdleCpuBudget.AMBIENT_FRAME_MS)
+                    time.floatValue = (System.nanoTime() - start) / 1e9f
+                }
+            }
+        } else {
+            while (true) withFrameNanos { time.floatValue = (it - start) / 1e9f }
+        }
     }
     return time
 }
@@ -232,6 +258,8 @@ private fun DesignLayerView(
     val baseRot = layer.f("rot")
     val baseAlpha = layer.f("opacity")
     val intro = layer.s("intro")
+    // R3-FIX14：没有 anim/react/intro 的静态层不读取 clock.value，避免别的动画层带动它每帧失效重画。
+    val animatedByClock = anim != "none" || intro != "none" || react != "none"
     val introDelay = layer.f("introDelay")
     val introDur = layer.f("introDur").coerceAtLeast(.05f)
     fun introAt(seconds: Float) = if (intro == "none") 1f else ((seconds - introDelay) / introDur).coerceIn(0f, 1f)
@@ -257,7 +285,8 @@ private fun DesignLayerView(
                 } else Modifier,
             )
             .graphicsLayer {
-                val t = clock.value * speed
+                val now = if (animatedByClock) clock.value else 0f
+                val t = now * speed
                 var scale = 1f
                 var rot = baseRot
                 var alpha = baseAlpha
@@ -281,7 +310,7 @@ private fun DesignLayerView(
                         alpha *= 1f - amount * .3f * (1f - k)
                     }
                 }
-                val ip = introAt(clock.value)
+                val ip = introAt(now)
                 var introBlur = 0f
                 if (ip < 1f) {
                     val ie = 1f - (1f - ip).pow(3)
@@ -309,7 +338,7 @@ private fun DesignLayerView(
                         "rotate" -> rot += a * 25f
                         "y" -> dy -= a * 30f * u
                         "shake" -> {
-                            val angle = clock.value * 97f
+                            val angle = now * 97f
                             dx += cos(angle) * a * 10f * u
                             dy += sin(angle * 1.3f) * a * 10f * u
                         }
@@ -578,7 +607,7 @@ private fun LayerContent(design: LockDesign, layer: DesignLayer, m: LockModel, u
                 pathEffect = if (layer.b("dash")) PathEffect.dashPathEffect(floatArrayOf(th * 3f, th * 2.5f)) else null,
             )
         }
-        LayerKind.ANIME -> AnimeBackdrop(layer.s("scene"), layer.b("night"), Modifier.fillMaxSize(), animated = layer.b("motion"))
+        LayerKind.ANIME -> AnimeBackdrop(layer.s("scene"), layer.b("night"), Modifier.fillMaxSize(), animated = layer.b("motion"), ambient = LocalAmbientDesign.current)
         LayerKind.POLY -> Canvas(Modifier.fillMaxSize()) {
             val path = polygonPath(size, layer.i("sides"), if (layer.b("star")) layer.f("inner").coerceIn(.1f, .95f) else 0f)
             drawPath(path, fillBrush(layer, size))
@@ -597,11 +626,24 @@ private fun DesignClock(layer: DesignLayer, u: Float) {
     val now = remember { mutableLongStateOf(System.currentTimeMillis()) }
     val smooth = layer.b("seconds")
     val static = LocalStaticDesign.current
-    LaunchedEffect(smooth) {
-        while (!static) {
-            if (smooth) withFrameNanos { now.longValue = System.currentTimeMillis() } else {
-                now.longValue = System.currentTimeMillis()
-                delay(1_000L - now.longValue % 1_000L)
+    val ambient = LocalAmbientDesign.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(smooth, ambient) {
+        if (ambient) {
+            // R3-FIX14：主题背景中的秒针/时钟不按 185Hz 空转；30fps（或整秒）且后台 0 唤醒。
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                while (!static) {
+                    now.longValue = System.currentTimeMillis()
+                    if (smooth) delay(IdleCpuBudget.AMBIENT_FRAME_MS)
+                    else delay(1_000L - now.longValue % 1_000L)
+                }
+            }
+        } else {
+            while (!static) {
+                if (smooth) withFrameNanos { now.longValue = System.currentTimeMillis() } else {
+                    now.longValue = System.currentTimeMillis()
+                    delay(1_000L - now.longValue % 1_000L)
+                }
             }
         }
     }
@@ -660,12 +702,27 @@ private fun DesignVinyl(layer: DesignLayer, m: LockModel) {
     val spin = layer.b("spin")
     val angle = remember { mutableFloatStateOf(0f) }
     val static = LocalStaticDesign.current
-    LaunchedEffect(spin, m.playing) {
+    val ambient = LocalAmbientDesign.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(spin, m.playing, ambient) {
         if (!spin || !m.playing || static) return@LaunchedEffect
-        var last = 0L
-        while (true) withFrameNanos { now ->
-            if (last != 0L) angle.floatValue = (angle.floatValue + (now - last) / 1e9f * 200f) % 360f
-            last = now
+        if (ambient) {
+            // R3-FIX14：环境背景里的唱片旋转封顶 30fps，不跟随 185Hz。
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                var last = 0L
+                while (true) {
+                    delay(IdleCpuBudget.AMBIENT_FRAME_MS)
+                    val now = System.nanoTime()
+                    if (last != 0L) angle.floatValue = (angle.floatValue + (now - last) / 1e9f * 200f) % 360f
+                    last = now
+                }
+            }
+        } else {
+            var last = 0L
+            while (true) withFrameNanos { now ->
+                if (last != 0L) angle.floatValue = (angle.floatValue + (now - last) / 1e9f * 200f) % 360f
+                last = now
+            }
         }
     }
     val label = layer.f("label").coerceIn(.15f, .8f)
@@ -906,12 +963,25 @@ private fun DesignLyrics(layer: DesignLayer, m: LockModel, u: Float) {
 private fun DesignProgress(layer: DesignLayer, m: LockModel, u: Float, interactive: Boolean) {
     val duration = m.playback.durationMs
     val static = LocalStaticDesign.current
+    val ambient = LocalAmbientDesign.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val time = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(m.playback) {
-        while (true) {
-            withFrameNanos { }
-            time.longValue = m.playback.estimatedPosition()
-            if (!m.playback.isPlaying || static) break
+    LaunchedEffect(m.playback, ambient) {
+        if (ambient) {
+            // R3-FIX14：环境背景里的进度条封顶 30fps，暂停/后台不唤醒。
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                while (true) {
+                    time.longValue = m.playback.estimatedPosition()
+                    if (!m.playback.isPlaying || static) break
+                    delay(IdleCpuBudget.AMBIENT_FRAME_MS)
+                }
+            }
+        } else {
+            while (true) {
+                withFrameNanos { }
+                time.longValue = m.playback.estimatedPosition()
+                if (!m.playback.isPlaying || static) break
+            }
         }
     }
     val played = Color(layer.color("fill"))
