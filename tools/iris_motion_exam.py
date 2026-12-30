@@ -85,10 +85,11 @@ def static_checks():
         "R3-FIX3：歌单骨架延迟 420ms 淡入；封面统一 500y500/256 缓存键并记录/预取网易云卡片起点")
     add("F-10", "fun playerMiniChromeAlpha(" in pt and "alpha = playerMiniChromeAlpha(pv)" not in ps
         and "alpha = playerMiniChromeAlpha(p)" in ps
-        and "alpha = playerBackdropAlpha(sheet.value)" in ps and "alpha = playerMiniSurfaceAlpha(pv)" in ps
+        and "alpha = playerBackdropAlpha(sheet.value)" in ps
+        and "alpha = playerMiniSurfaceAlpha(sheet.value.coerceIn(0f, 1f))" in ps
         and "SHEET_MINI_FADE_START = 0.02f" in toks and "SHEET_MINI_FADE_SPAN = 0.14f" in toks
         and "SHEET_BG_ALPHA_GATE = 0.06f" in toks,
-        "R3-FIX6：只淡出 miniRow 文字/控件；底色不再走 .06 门槛，p>0 立即不透明、迷你表面只在 p=0 显示（消除白边白闪）")
+        "R3-FIX6+R3-FIX11：只淡出 miniRow 文字/控件；底色不再走 .06 门槛，迷你玻璃表面按卡片矩形连续铺满并随底色渐显（消除白边白闪与终末单帧换面）")
     comp = c.get("Components.kt", ""); silk = c.get("SilkTuning.kt", "")
     add("F-11", "transformOrigin = TransformOrigin(0f, 0f)" in host and "import androidx.compose.ui.graphics.TransformOrigin" in host
         and "translationX = rect.left" in host and "translationY = rect.top" in host,
@@ -111,9 +112,15 @@ def static_checks():
         and "shared.featherBottomStart = featherBottomStart" in np,
         "R3-FIX6：全屏封面羽化曲线由页面与飞行封面共用，飞行封面首帧即套 DstIn 离屏羽化，不再先硬边棱角再抽一下")
     add("F-15", "fun playerBackdropAlpha(" in pt and "fun playerMiniSurfaceAlpha(" in pt
-        and "alpha = playerBackdropAlpha(sheet.value)" in ps and "alpha = playerMiniSurfaceAlpha(pv)" in ps
+        and "PLAYER_GLASS_HANDOFF_SPAN = .46f" in pt
+        and "smoothstep(progress.coerceIn(0f, 1f) / PLAYER_GLASS_HANDOFF_SPAN)" in pt
+        and "fun playerMiniSurfaceRect(" in pt
+        and "val rect = playerMiniSurfaceRect(pv, currentBounds(), host.width, host.height)" in ps
+        and "Constraints.fixed(w, h)" in ps and "placeable.place(rect.left.roundToInt(), rect.top.roundToInt())" in ps
+        and "alpha = playerBackdropAlpha(sheet.value)" in ps
+        and "alpha = playerMiniSurfaceAlpha(sheet.value.coerceIn(0f, 1f))" in ps
         and "alpha = (sheet.value / SHEET_BG_ALPHA_GATE)" not in ps,
-        "R3-FIX6：播放展开/收回的底色与迷你表面严格互补交接，消除固定尺寸白底露边（播放展开抽动）")
+        "R3-FIX11：收起终末底色按 smoothstep 连续淡出、迷你玻璃表面矩形随卡片同进度变化（p=0 精确等于定格迷你条），终末无单帧换面/露边")
     add("F-16", "fun playerArtworkOnPage(" in pt and "PLAYER_ARTWORK_SETTLE_P = 1f" in pt
         and "fun playerFlightArtworkAlpha(" in pt and "fun playerPageArtworkAlpha(" in pt
         and "var artworkOnPage: () -> Boolean = { true }" in ps
@@ -172,6 +179,21 @@ def static_checks():
         and "topPillOverlay = if (track != null)" in app
         and "DownloadInlinePill(LocalTrackDownloadState(track)" in app,
         "R3-FIX10：播放页飞行封面层之后的顶层槽位按页面内胶囊本地占位、同一平移链与同一 alpha 曲线复绘顶栏下载胶囊；页面内原胶囊转场期 alpha=0 占位、落定 p=1 原位接管，不再被封面羽化切半/叠影")
+    # R3-FIX11：飞行封面补齐页面同源底部渐进模糊层与贴顶暗角；收起终末底色/液态玻璃连续交接且终末=定格。
+    add("F-20", "fun fullCoverBlurStops(" in af and "FULL_COVER_BLUR = 28.dp" in np
+        and "FULL_COVER_BLUR_CURVE" in af and "FULL_COVER_TOP_SCRIM_ALPHA = .22f" in af
+        and "fullCoverBlurStops(featherBottomStart)" in np and "FULL_COVER_TOP_SCRIM_ALPHA" in np
+        and "var fullCoverTopScrim by mutableFloatStateOf(0f)" in ps
+        and "shared.fullCoverTopScrim = topScrim" in np and "shared.fullCoverTopScrim = 0f" in np
+        and "val topScrim = shared.fullCoverTopScrim" in ps
+        and "Brush.verticalGradient(*fullCoverBlurStops(shared.featherBottomStart))" in ps
+        and ".blur(FULL_COVER_BLUR, BlurredEdgeTreatment.Rectangle)" in ps
+        and "PLAYER_GLASS_HANDOFF_SPAN = .46f" in pt
+        and "fun playerBackdropAlpha(" in pt and "fun playerMiniSurfaceAlpha(" in pt
+        and "fun playerMiniSurfaceRect(" in pt and "playerMiniSurfaceRect(pv, currentBounds(), host.width, host.height)" in ps
+        and "alpha = playerBackdropAlpha(sheet.value)" in ps
+        and "alpha = playerMiniSurfaceAlpha(sheet.value.coerceIn(0f, 1f))" in ps,
+        "R3-FIX11：展开飞行封面与页面共用底部渐进模糊带/顶栏暗角，p=1 换手无质地亮度跳变；收起终末底色与随卡片矩形变化的液态玻璃表面连续交接，p=0 与定格完全一致")
     return checks
 
 def unit_results(results_dir):

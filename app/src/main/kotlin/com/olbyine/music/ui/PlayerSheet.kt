@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -41,8 +43,10 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -194,6 +198,8 @@ internal class SharedArtworkState {
     var featherBottomStart by mutableFloatStateOf(1f)
     /** R3-FIX9：全屏封面静止态压暗（暂停 .18 / 播放 0），由 FullBleedArtwork 写入；飞行封面按同一进度乘算。 */
     var restingDim by mutableFloatStateOf(0f)
+    /** R3-FIX11：贴顶动态封面的顶栏暗角强度（否则 0），由 FullBleedArtwork 写入，飞行封面在羽化后复绘同一暗角。 */
+    var fullCoverTopScrim by mutableFloatStateOf(0f)
     /** R3-FIX10：全屏播放页顶栏下载胶囊处于全屏封面分支（由 FullCoverPlayerBody 写入）。 */
     var fullCoverTopPill by mutableStateOf(false)
     /** R3-FIX10：页面内下载胶囊占位在播放页本地坐标中的边界（不含页面平移），供上层悬浮胶囊同步复绘。 */
@@ -408,20 +414,29 @@ internal fun PlayerSheetHost(
                     clip = p < 0.9995f
                 },
         ) {
-            val miniBounds = currentBounds()
+            // R3-FIX11：迷你玻璃表面的布局矩形跟随卡片四边同进度变化（不再固定迷你条尺寸），
+            // 收起终末 p 0→.46 由上层整页底色连续淡出、逐步露出玻璃表面；p=0 与最终定格同矩形同圆角，
+            // 既保留 R3-FIX6 杜绝固定尺寸白底露边的修复，又消除终末单帧换面割裂。
             Box(
-                Modifier
-                    .size(with(density) { miniBounds.width.toDp() }, with(density) { miniBounds.height.toDp() })
-                    .graphicsLayer {
-                        val pv = sheet.value.coerceIn(0f, 1f)
-                        val rect = cardRect(pv, currentBounds(), hostSize)
-                        translationX = rect.left
-                        translationY = rect.top
-                        // R3-FIX6：仅在完全收起(p=0)显示迷你玻璃表面；p>0 交给整页底色，避免固定尺寸
-                        // 白底在卡片展开/收回中露边造成抽动。
-                        alpha = playerMiniSurfaceAlpha(pv)
-                    },
-            ) { miniSurface() }
+                Modifier.layout { measurable, constraints ->
+                    val pv = sheet.value.coerceIn(0f, 1f)
+                    val host = Size(
+                        hostSize.width.takeIf { it > 0f } ?: constraints.maxWidth.toFloat(),
+                        hostSize.height.takeIf { it > 0f } ?: constraints.maxHeight.toFloat(),
+                    )
+                    val rect = playerMiniSurfaceRect(pv, currentBounds(), host.width, host.height)
+                    val w = rect.width.roundToInt().coerceAtLeast(1)
+                    val h = rect.height.roundToInt().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(w, h))
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeable.place(rect.left.roundToInt(), rect.top.roundToInt())
+                    }
+                },
+            ) {
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    alpha = playerMiniSurfaceAlpha(sheet.value.coerceIn(0f, 1f))
+                }) { miniSurface() }
+            }
             androidx.compose.runtime.CompositionLocalProvider(LocalGestureExclusions provides exclusions) {
                 val pagesLayer = Modifier.fillMaxSize().graphicsLayer {
                     val raw = sheet.value
@@ -439,7 +454,7 @@ internal fun PlayerSheetHost(
                     if (MotionTelemetry.enabled) MotionTelemetry.layer("sheet.content", translationY)
                 }
                 Box(Modifier.fillMaxSize().backdropSource(contentSource, enabled = overlayActive).graphicsLayer {
-                    // R3-FIX6：p>0 底色立即不透明，不再沿旧 .06 门槛漏出 miniSurface 白边（播放展开白闪/抽动）。
+                    // R3-FIX11：底色按进度平滑淡入/淡出并与随卡片铺满的玻璃表面连续交接；不再在终末单帧换面。
                     alpha = playerBackdropAlpha(sheet.value)
                 }) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
@@ -578,8 +593,42 @@ internal fun PlayerSheetHost(
                                 Brush.verticalGradient(*fullCoverFeatherStops(shared.featherTop, shared.featherBottomStart)),
                                 blendMode = BlendMode.DstIn,
                             )
+                            // R3-FIX11：贴顶动态封面在羽化后复绘与 FullBleedArtwork 相同的顶栏暗角，换手无亮度差。
+                            val topScrim = shared.fullCoverTopScrim
+                            if (topScrim > 0f) {
+                                drawRect(
+                                    Brush.verticalGradient(
+                                        0f to Color.Black.copy(alpha = topScrim),
+                                        .12f to Color.Transparent,
+                                    ),
+                                )
+                            }
                         },
-                ) { artwork() }
+                ) {
+                    Box(Modifier.fillMaxSize()) {
+                        artwork()
+                        // R3-FIX11：与 FullBleedArtwork 同源的底部渐进模糊层。旧版飞行封面只画清晰图，
+                        // p=1 换手到页面封面时下缘突然多出模糊带；现在两边同一层、同一遮罩，末段连续无跳变。
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        Brush.verticalGradient(*fullCoverBlurStops(shared.featherBottomStart)),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                },
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .blur(FULL_COVER_BLUR, BlurredEdgeTreatment.Rectangle),
+                            ) { artwork() }
+                        }
+                    }
+                }
             }
             // R3-FIX10：全屏播放页展开/拖拽期，顶栏下载胶囊在飞行封面之上按页面同一位置复绘。
             // 页面内原胶囊在转场期 alpha=0（保留布局占位），落定 p=1 后原位显示，全程只有一颗可见胶囊。

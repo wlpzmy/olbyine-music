@@ -7,6 +7,10 @@ import com.olbyine.music.ui.playerContentAlpha
 import com.olbyine.music.ui.playerArtworkRect
 import com.olbyine.music.ui.playerBackdropAlpha
 import com.olbyine.music.ui.playerMiniSurfaceAlpha
+import com.olbyine.music.ui.playerMiniSurfaceRect
+import com.olbyine.music.ui.PLAYER_GLASS_HANDOFF_SPAN
+import com.olbyine.music.ui.fullCoverBlurStops
+import com.olbyine.music.ui.FULL_COVER_TOP_SCRIM_ALPHA
 import com.olbyine.music.ui.fullCoverFeatherStops
 import com.olbyine.music.ui.fullCoverTopFeatherFraction
 import com.olbyine.music.ui.fullCoverFadeStart
@@ -497,15 +501,24 @@ class IrisR3UnitTest {
     }
 
     @Test fun u24_playerSurfaceHandoffHasNoWhiteGapFrame() {
-        // R3-FIX6：p=0 迷你玻璃表面显示、整页底色隐藏；p>0 立刻底色不透明、迷你表面隐藏，杜绝白边漏出。
+        // R3-FIX11：收起终末不再单帧翻面：底色在 p=0→.46 连续淡出，迷你玻璃表面全程铺满卡片矩形待命；
+        // p=0 底色=0/玻璃=1 与静态迷你条完全一致，p≥.46 由不透明底色覆盖后关闭玻璃层。
         assertEquals(1f, playerMiniSurfaceAlpha(0f), 0f)
         assertEquals(0f, playerBackdropAlpha(0f), 0f)
-        for (p in listOf(.0001f, .01f, .055f, .5f, 1f)) {
-            assertEquals(0f, playerMiniSurfaceAlpha(p), 0f)
-            assertEquals(1f, playerBackdropAlpha(p), 0f)
+        for (p in listOf(.0001f, .01f, .055f, .23f, .459f)) {
+            assertEquals(1f, playerMiniSurfaceAlpha(p), 0f)
+            assertTrue(playerBackdropAlpha(p) in 0f..1f)
+            assertTrue(playerBackdropAlpha(p) < 1f)
         }
+        assertEquals(1f, playerBackdropAlpha(.46f), 1e-5f)
+        assertEquals(1f, playerBackdropAlpha(.5f), 1e-5f)
+        assertEquals(1f, playerBackdropAlpha(1f), 1e-5f)
+        assertEquals(0f, playerMiniSurfaceAlpha(.46f), 0f)
+        assertEquals(0f, playerMiniSurfaceAlpha(.5f), 0f)
+        assertEquals(0f, playerMiniSurfaceAlpha(1f), 0f)
         assertEquals(1f, playerMiniSurfaceAlpha(-.2f), 0f)
         assertEquals(1f, playerBackdropAlpha(1.5f), 0f)
+        assertEquals(0f, playerBackdropAlpha(-.2f), 0f)
     }
 
     @Test fun u25_singleArtworkInstanceAcrossExpandDragAndOverdrag() {
@@ -587,4 +600,65 @@ class IrisR3UnitTest {
         assertEquals(1f, playerPageArtworkAlpha(1f, false), 0f)
         assertEquals(0f, playerFlightArtworkAlpha(1f, false), 0f)
     }
+
+    @Test fun u29_collapseBackdropGlassCrossfadeIsMonotonicAndExact() {
+        // R3-FIX11：收起终末底色按 smoothstep 单调淡出、玻璃表面几何同卡片矩形连续变化，终末与定格零差。
+        assertEquals(.46f, PLAYER_GLASS_HANDOFF_SPAN, 0f)
+        assertEquals(0f, playerBackdropAlpha(0f), 0f)
+        assertEquals(0f, playerBackdropAlpha(-.4f), 0f)
+        assertEquals(.5f, playerBackdropAlpha(PLAYER_GLASS_HANDOFF_SPAN / 2f), 1e-5f)
+        assertEquals(1f, playerBackdropAlpha(PLAYER_GLASS_HANDOFF_SPAN), 1e-5f)
+        var prev = playerBackdropAlpha(0f)
+        for (i in 1..200) {
+            val a = playerBackdropAlpha(i / 200f * PLAYER_GLASS_HANDOFF_SPAN)
+            assertTrue(a >= prev - 1e-7f)
+            assertTrue(a - prev <= .01f)
+            prev = a
+        }
+        // 弹簧尾帧 p≈0 时底色已完全让位，不会在落定后突然换面
+        assertTrue(playerBackdropAlpha(.001f) < 1e-4f)
+        assertEquals(1f, playerMiniSurfaceAlpha(.001f), 0f)
+        assertEquals(1f, playerMiniSurfaceAlpha(0f), 0f)
+        // 玻璃层几何始终铺满卡片矩形；p=0 精确等于迷你条最终矩形（与定格同尺寸同位置）
+        val mini = Rect(48f, 1058f, 532f, 1146f)
+        val hostW = 580f; val hostH = 1280f
+        val atZero = playerMiniSurfaceRect(0f, mini, hostW, hostH)
+        assertEquals(mini.left, atZero.left, 0f)
+        assertEquals(mini.top, atZero.top, 0f)
+        assertEquals(mini.right, atZero.right, 0f)
+        assertEquals(mini.bottom, atZero.bottom, 0f)
+        val atHalf = playerMiniSurfaceRect(.23f, mini, hostW, hostH)
+        val panel = playerPanelRect(.23f, mini, hostW, hostH)
+        assertEquals(panel.left, atHalf.left, 0f)
+        assertEquals(panel.top, atHalf.top, 0f)
+        assertEquals(panel.right, atHalf.right, 0f)
+        assertEquals(panel.bottom, atHalf.bottom, 0f)
+        // 终末→定格连续：p=.0001 与 p=0 的矩形差 < 1px
+        val nearZero = playerMiniSurfaceRect(.0001f, mini, hostW, hostH)
+        assertTrue(abs(nearZero.top - mini.top) < 1f)
+        assertTrue(abs(nearZero.bottom - mini.bottom) < 1f)
+    }
+
+    @Test fun u30_coverBlurBandAndTopScrimSharedByPageAndFlight() {
+        // R3-FIX11：飞行封面与页面封面共用同一底部渐进模糊遮罩/顶栏暗角，展开末段换手无质地/亮度跳变。
+        val stops = fullCoverBlurStops(.8f)
+        assertTrue(stops.size >= 7)
+        assertEquals(0f, stops.first().first, 1e-5f)
+        assertEquals(0f, stops.first().second.alpha, 1e-5f)
+        assertEquals(1f, stops.last().first, 1e-5f)
+        assertEquals(1f, stops.last().second.alpha, 1e-5f)
+        var prevAlpha = 0f
+        for ((t, c) in stops) {
+            assertTrue(t in 0f..1f)
+            assertTrue(c.alpha >= prevAlpha - 1e-5f)
+            prevAlpha = c.alpha
+        }
+        assertTrue(stops.any { abs(it.first - .8f) < 1e-4f })
+        assertEquals(.22f, FULL_COVER_TOP_SCRIM_ALPHA, 0f)
+        val startAt45 = fullCoverBlurStops(.45f)
+        assertTrue(startAt45.any { abs(it.first - .45f) < 1e-4f })
+        assertEquals(1f, startAt45.last().first, 1e-5f)
+        assertEquals(1f, startAt45.last().second.alpha, 1e-5f)
+    }
+
 }

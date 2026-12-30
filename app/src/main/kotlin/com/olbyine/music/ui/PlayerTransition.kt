@@ -26,13 +26,28 @@ import kotlin.math.sin
 internal fun playerArtworkRect(progress: Float, mini: Rect, full: Rect): Rect =
     lerpRect(mini, full, progress.coerceIn(0f, 1f))
 
-/** R3-FIX6：p=0 只显示迷你玻璃表面；p>0 立即显示整页底色，避免旧 .06 门槛漏出白底卡片边。 */
-internal fun playerBackdropAlpha(progress: Float): Float =
-    if (progress.coerceIn(0f, 1f) <= 0f) 0f else 1f
+/**
+ * R3-FIX11：收起终末（p=0→.46）整页底色不是单帧消失，而是按同一进度平滑淡出，
+ * 逐步露出下方随卡片同矩形变化的迷你液态玻璃表面；p=0 时底色恰为 0、玻璃表面恰为 1，
+ * 终末与定格后的静态迷你条逐像素一致。展开过程反向执行同一曲线，避免固定尺寸白底露边。
+ */
+internal const val PLAYER_GLASS_HANDOFF_SPAN = .46f
 
-/** R3-FIX6：与 playerBackdropAlpha 严格互补的迷你表面透明度；转场期间不再绘制固定尺寸白底。 */
+/** R3-FIX11：整页底色在收起终末段 smoothstep 淡出/展开段淡入；p≥.46 恒为 1（不透明底色）。 */
+internal fun playerBackdropAlpha(progress: Float): Float =
+    smoothstep(progress.coerceIn(0f, 1f) / PLAYER_GLASS_HANDOFF_SPAN)
+
+/**
+ * R3-FIX11：迷你玻璃表面在 p<.46 全程待命（几何跟随卡片矩形），由上层底色 alpha 连续显露；
+ * p≥.46 时底色已不透明完全盖住它，此处关掉绘制以免空耗玻璃采样。
+ */
 internal fun playerMiniSurfaceAlpha(progress: Float): Float =
-    if (progress.coerceIn(0f, 1f) <= 0f) 1f else 0f
+    if (progress.coerceIn(0f, 1f) < PLAYER_GLASS_HANDOFF_SPAN) 1f else 0f
+
+
+/** R3-FIX11：收起/展开时迷你玻璃表面始终铺满当前卡片矩形；p=0 精确等于迷你条矩形，杜绝固定尺寸露边。 */
+internal fun playerMiniSurfaceRect(progress: Float, mini: Rect, hostW: Float, hostH: Float): Rect =
+    playerPanelRect(progress, mini, hostW, hostH)
 
 internal const val SHEET_CLOSE_THRESHOLD = 0.5f
 internal fun sheetReleaseClose(value: Float): Boolean = value < SHEET_CLOSE_THRESHOLD

@@ -2386,12 +2386,8 @@ private fun FullCoverPlayerBody(
     }
 }
 
-private val FULL_COVER_BLUR = 28.dp
-
-
-
-/** 渐进模糊的曲线，约为 t^1.6，比颜色稍早一点糊起来，让颜色盖上去时边缘已经是软的。 */
-private val FULL_COVER_BLUR_CURVE = listOf(0f to 0f, .2f to .08f, .4f to .23f, .6f to .44f, .8f to .7f, 1f to 1f)
+/** R3-FIX11：全屏封面底部渐进模糊带高度；页面与飞行封面共用同一层与同一遮罩。 */
+internal val FULL_COVER_BLUR = 28.dp
 
 /** 铺满宽度的封面：上缘压暗保证顶栏可读，下缘渐隐到透明，播放时画面轻微推近（保留原播放器“呼吸”的感觉）。 */
 @Composable
@@ -2422,15 +2418,18 @@ private fun FullBleedArtwork(
     val featherBottomStart = fullCoverFadeStart(bottomFadePx, coverHeightPx)
     // R3-FIX9：暂停压暗与飞行封面共用同一个静止值，页面侧继续 animateFloatAsState 平滑切换播放/暂停。
     val dim by animateFloatAsState(fullCoverRestingDim(playing), tween(400), label = "full-cover-dim")
+    val topScrim = if (top <= 0.dp) FULL_COVER_TOP_SCRIM_ALPHA else 0f
     androidx.compose.runtime.SideEffect {
         shared.featherTop = featherTop
         shared.featherBottomStart = featherBottomStart
         shared.restingDim = dim
+        shared.fullCoverTopScrim = topScrim
     }
     androidx.compose.runtime.DisposableEffect(shared) {
         onDispose {
             shared.featherTop = 0f
             shared.featherBottomStart = 1f
+            shared.fullCoverTopScrim = 0f
         }
     }
     val fixedScale = remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
@@ -2470,7 +2469,7 @@ private fun FullBleedArtwork(
                     // 贴顶时只加一层很淡的暗色，保证状态栏和顶栏文字看得清，不盖住画面
                     drawRect(
                         androidx.compose.ui.graphics.Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = .22f),
+                            0f to Color.Black.copy(alpha = FULL_COVER_TOP_SCRIM_ALPHA),
                             .12f to Color.Transparent,
                         ),
                     )
@@ -2531,12 +2530,9 @@ private fun FullBleedArtwork(
                         .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                         .drawWithContent {
                             drawContent()
-                            val start = featherBottomStart
+                            // R3-FIX11：模糊层遮罩与飞行封面共用 fullCoverBlurStops，展开末段换手不再突然变糊。
                             drawRect(
-                                androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    *FULL_COVER_BLUR_CURVE.map { (t, a) -> (start + (1f - start) * t) to Color.Black.copy(alpha = a) }.toTypedArray(),
-                                ),
+                                androidx.compose.ui.graphics.Brush.verticalGradient(*fullCoverBlurStops(featherBottomStart)),
                                 blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
                             )
                         },
