@@ -56,11 +56,18 @@ internal fun smoothstep(x: Float, edge0: Float, edge1: Float): Float =
     smoothstep((x - edge0) / (edge1 - edge0))
 
 /**
- * R3-FIX4：取消外层整页框转场后，整页内容只做透明度浮现：p=0→[HERO_PAGE_ALPHA_SPAN] 由 0 平滑到 1，
- * 之后保持 1，不再随面板矩形裁剪/缩放/平移。
+ * R3-FIX9：整页从第一帧起完全不透明，不能再让浅色页面从透明淡入盖在旧列表上形成白屏/白雾；
+ * 展开时只有飞行封面运动，页内 chrome/行用带可见度下限的轻微浮现。
  */
-internal fun heroPageAlpha(p: Float): Float =
-    smoothstep(p.coerceIn(0f, 1f) / HERO_PAGE_ALPHA_SPAN)
+internal fun heroPageAlpha(p: Float): Float = 1f
+
+/**
+ * R3-FIX9：Hero 转场期间目标页底必须继续使用真实玻璃壁纸底（与落定后一致），
+ * 不能走转场 bypass 的纯色主题底（浅色主题下是一整屏近白，落定后又突然换成壁纸底）。
+ * 非 Hero 页面仍按原降级策略跳过玻璃合成。
+ */
+internal fun heroPageSurfaceBypass(transitioning: Boolean, inHeroHost: Boolean): Boolean =
+    transitioning && !inHeroHost
 
 internal fun heroCoverCornerPx(p: Float, density: Float): Float {
     val q = p.coerceIn(0f, 1f)
@@ -69,13 +76,17 @@ internal fun heroCoverCornerPx(p: Float, density: Float): Float {
 
 internal fun heroCoverAlpha(p: Float): Float = 1f - heroHandoff(p)
 
-internal fun heroChromeAlpha(p: Float): Float = smoothstep((p.coerceIn(0f, 1f) - HERO_CHROME_START) / HERO_CHROME_SPAN)
+internal fun heroChromeAlpha(p: Float): Float {
+    val reveal = smoothstep((p.coerceIn(0f, 1f) - HERO_CHROME_START) / HERO_CHROME_SPAN)
+    return HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA) * reveal
+}
 
 /** First-screen rows: index >= 8 uses the same stagger as row 8. */
 internal fun heroRowAlpha(p: Float, index: Int): Float {
     val t = index.coerceIn(0, 8)
     val start = HERO_ROW_START + t * HERO_ROW_STAGGER
-    return smoothstep((p.coerceIn(0f, 1f) - start) / HERO_ROW_SPAN)
+    val reveal = smoothstep((p.coerceIn(0f, 1f) - start) / HERO_ROW_SPAN)
+    return HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA) * reveal
 }
 
 internal fun heroRowTranslationY(p: Float, index: Int, density: Float): Float =

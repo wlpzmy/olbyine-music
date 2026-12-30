@@ -124,6 +124,19 @@ internal fun playerContentOffsetY(progress: Float, miniTop: Float): Float =
  */
 internal const val PLAYER_ARTWORK_SETTLE_P = 1f
 
+/** R3-FIX9：全屏封面暂停时叠的 18% 黑遮罩；飞行封面与页面封面必须按同一进度 p 使用同一份压暗。 */
+internal const val FULL_COVER_PAUSE_DIM = .18f
+
+internal fun fullCoverRestingDim(playing: Boolean): Float =
+    if (playing) 0f else FULL_COVER_PAUSE_DIM
+
+/**
+ * R3-FIX9：封面压暗从迷你封面 0 随展开进度 p 线性到静止值，飞行封面与页面封面在 p=1 完全相等。
+ * 旧版只在页面封面绘制时突然叠上 .18 黑遮罩，落定换手那一帧整张封面突暗 18%（录屏 82% 亮度单帧跳变）。
+ */
+internal fun playerArtworkDimAlpha(progress: Float, restingDim: Float): Float =
+    restingDim.coerceIn(0f, 1f) * progress.coerceIn(0f, 1f)
+
 internal fun playerArtworkOnPage(progress: Float, dragging: Boolean): Boolean =
     !dragging && progress >= PLAYER_ARTWORK_SETTLE_P
 

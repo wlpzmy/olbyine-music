@@ -135,6 +135,20 @@ def static_checks():
         and "Modifier.fillMaxWidth().statusBarsPadding()) {\n                PlayerTopBar(" not in np
         and "openSettledAt" not in ps and "artworkMicroBounceScale(" not in ps,
         "R3-FIX8：全屏播放页布局安全区只用忽略显隐的稳定 insets（状态栏/挖孔最大 + 导航栏），不跟随系统栏隐藏动画与延迟补回挖孔而末帧跳位；飞行封面不在 p=1 交接前做微回弹缩放")
+    # R3-FIX9：洛雪/歌单 Hero 展开首帧有内容不白屏；播放展开封面压暗随同一进度渐变不突变。
+    comp = c.get("Components.kt", ""); phm = c.get("PlaylistHeroMath.kt", ""); toks = c.get("IrisMotionTokens.kt", "")
+    add("F-18", "fun heroPageAlpha(" in phm and "internal fun heroPageAlpha(p: Float): Float = 1f" in phm
+        and "fun heroPageSurfaceBypass(" in phm and "HERO_FIRST_FRAME_ALPHA = 0.88f" in toks
+        and "internal const val HERO_FIRST_FRAME_ALPHA = 0.88f" in toks
+        and "return HERO_FIRST_FRAME_ALPHA + (1f - HERO_FIRST_FRAME_ALPHA)" in phm
+        and "heroPageSurfaceBypass(transition.value, inHeroHost)" in comp
+        and "val inHeroHost = LocalHeroProgress.current != null" in comp
+        and "fun playerArtworkDimAlpha(" in pt and "FULL_COVER_PAUSE_DIM = .18f" in pt
+        and "var restingDim by mutableFloatStateOf(0f)" in ps
+        and "playerArtworkDimAlpha(shared.progress(), shared.restingDim)" in ps
+        and "shared.restingDim = dim" in np and "fullCoverRestingDim(playing)" in np
+        and "if (coverDim > 0f) drawRect(Color.Black.copy(alpha = coverDim))" in ps,
+        "R3-FIX9：Hero 展开整页首帧不透明+页内元素首帧可见（alpha>=.88）且转场全程保留真实玻璃壁纸底，杜绝白屏与落定换底；播放封面暂停压暗按展开进度 p 与飞行封面同值渐变，p=1 换手无 18% 突暗")
     return checks
 
 def unit_results(results_dir):

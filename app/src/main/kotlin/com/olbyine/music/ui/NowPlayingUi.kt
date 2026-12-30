@@ -2399,9 +2399,12 @@ private fun FullBleedArtwork(
     val bottomFadePx = bottomFade?.let { with(density) { it.toPx() } }
     val featherTop = if (top > 0.dp) fullCoverTopFeatherFraction(topFadePx, coverHeightPx) else 0f
     val featherBottomStart = fullCoverFadeStart(bottomFadePx, coverHeightPx)
+    // R3-FIX9：暂停压暗与飞行封面共用同一个静止值，页面侧继续 animateFloatAsState 平滑切换播放/暂停。
+    val dim by animateFloatAsState(fullCoverRestingDim(playing), tween(400), label = "full-cover-dim")
     androidx.compose.runtime.SideEffect {
         shared.featherTop = featherTop
         shared.featherBottomStart = featherBottomStart
+        shared.restingDim = dim
     }
     androidx.compose.runtime.DisposableEffect(shared) {
         onDispose {
@@ -2412,7 +2415,6 @@ private fun FullBleedArtwork(
     val fixedScale = remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
     shared.scale = fixedScale
     // 全屏封面不做播放时的推近缩放：推近会把封面边缘裁掉
-    val dim by animateFloatAsState(if (playing) 0f else .18f, tween(400), label = "full-cover-dim")
     val currentTap by rememberUpdatedState(onTap)
     val currentLongPress by rememberUpdatedState(onLongPress)
     val previewCoordinates = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }

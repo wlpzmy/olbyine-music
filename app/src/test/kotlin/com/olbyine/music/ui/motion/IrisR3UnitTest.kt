@@ -17,6 +17,9 @@ import com.olbyine.music.ui.playerFlightArtworkAlpha
 import com.olbyine.music.ui.playerPageArtworkAlpha
 import com.olbyine.music.ui.stablePlayerTopInsetPx
 import com.olbyine.music.ui.stablePlayerBottomInsetPx
+import com.olbyine.music.ui.FULL_COVER_PAUSE_DIM
+import com.olbyine.music.ui.fullCoverRestingDim
+import com.olbyine.music.ui.playerArtworkDimAlpha
 import com.olbyine.music.ui.playerPanelRect
 import com.olbyine.music.ui.playerMiniChromeAlpha
 import com.olbyine.music.ui.NETEASE_SKELETON_DELAY_MS
@@ -77,20 +80,23 @@ class IrisR3UnitTest {
     }
 
     @Test fun u06_heroMath() {
-        // R3-FIX4：不再有整页面板矩形/缩放，整页只按 heroPageAlpha 丝滑浮现。
-        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
-        assertTrue(heroPageAlpha(.2f) in .25f.. .35f)
-        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
-        assertEquals(1f, heroPageAlpha(1f), 1e-6f)
-        var prevA = 0f
+        // R3-FIX9：整页首帧就不透明（禁止整页从 0 淡入造成白屏），页内 chrome/行带首帧可见度下限。
+        for (p in listOf(0f, .1f, .2f, .55f, 1f)) assertEquals(1f, heroPageAlpha(p), 1e-6f)
+        assertEquals(HERO_FIRST_FRAME_ALPHA, heroChromeAlpha(0f), 1e-6f)
+        assertEquals(1f, heroChromeAlpha(.36f), 1e-5f)
+        assertEquals(1f, heroChromeAlpha(1f), 1e-6f)
+        var prevA = heroChromeAlpha(0f)
+        assertTrue(prevA >= .85f)
         for (i in 1..100) {
-            val a = heroPageAlpha(i / 100f)
+            val a = heroChromeAlpha(i / 100f)
             assertTrue(a >= prevA - 1e-6f)
             assertTrue(a - prevA <= .04f)
             prevA = a
         }
-        assertTrue(heroRowAlpha(0f, 0) <= .01f)
-        assertTrue(heroRowAlpha(.25f, 0) in .05f.. .35f)
+        assertEquals(HERO_FIRST_FRAME_ALPHA, heroRowAlpha(0f, 0), 1e-6f)
+        assertEquals(HERO_FIRST_FRAME_ALPHA, heroRowAlpha(0f, 8), 1e-6f)
+        assertTrue(heroRowAlpha(0f, 0) >= .85f)
+        assertTrue(heroRowAlpha(.25f, 0) > heroRowAlpha(0f, 0))
         assertTrue(heroRowAlpha(.6f, 0) >= .5f)
         assertEquals(1f, heroRowAlpha(1f, 0), 1e-5f)
         assertTrue(heroRowTranslationY(.5f, 3, 3f) <= 12f * 3f)
@@ -208,12 +214,16 @@ class IrisR3UnitTest {
     }
 
     @Test fun u14_heroRevealNoWholePageFade() {
-        // Layer 2 never fades the whole page: chrome is fully visible from p=.36, and the real
-        // header cover only fades in during the final handoff while the flying cover fades out.
-        assertEquals(0f, heroChromeAlpha(0f), 0f)
-        assertEquals(0f, heroChromeAlpha(.06f), 1e-6f)
+        // R3-FIX9：整页首帧不透明且有内容（chrome/行 alpha>=.85）；页头真封面只在末段交接淡入。
+        assertEquals(1f, heroPageAlpha(0f), 0f)
+        assertTrue(heroChromeAlpha(0f) >= .85f)
+        assertTrue(heroRowAlpha(0f, 0) >= .85f)
         assertEquals(1f, heroChromeAlpha(.36f), 1e-5f)
         assertEquals(1f, heroChromeAlpha(.6f), 0f)
+        // Hero 宿主内转场全程保持真实玻璃底；非 Hero 才允许走转场 bypass。
+        assertFalse(heroPageSurfaceBypass(true, true))
+        assertTrue(heroPageSurfaceBypass(true, false))
+        assertFalse(heroPageSurfaceBypass(false, false))
         assertEquals(0f, heroHandoff(.5f), 0f)
         assertEquals(0f, heroHandoff(.86f), 1e-6f)
         assertTrue(heroCoverAlpha(.88f) in 0f..1f)
@@ -301,7 +311,7 @@ class IrisR3UnitTest {
         assertTrue(maxStep > 0.1f)
         assertEquals(targetLocal, flight(SHEET_HANDOFF_START))
         assertEquals(targetLocal, flight(1f))
-        assertEquals(0f, heroPageAlpha(0f), 1e-6f)
+        assertEquals(1f, heroPageAlpha(0f), 1e-6f)
         assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
         assertEquals(1f, heroPageAlpha(1f), 1e-6f)
         assertTrue(heroCoverAlpha(.86f) == 1f)
@@ -487,6 +497,29 @@ class IrisR3UnitTest {
         assertEquals(0, stablePlayerTopInsetPx(-1, -2))
         assertEquals(48, stablePlayerBottomInsetPx(48))
         assertEquals(0, stablePlayerBottomInsetPx(-3))
+    }
+
+    @Test fun u28_artworkDimFollowsSameProgressWithoutHandoffJump() {
+        // R3-FIX9：封面压暗从 0 随同一进度 p 线性到静止值；飞行→页面换手同帧压暗相等，禁止突暗 18%。
+        assertEquals(.18f, FULL_COVER_PAUSE_DIM, 0f)
+        assertEquals(.18f, fullCoverRestingDim(false), 0f)
+        assertEquals(0f, fullCoverRestingDim(true), 0f)
+        assertEquals(0f, playerArtworkDimAlpha(0f, .18f), 0f)
+        assertEquals(.09f, playerArtworkDimAlpha(.5f, .18f), 1e-6f)
+        assertEquals(.18f, playerArtworkDimAlpha(1f, .18f), 1e-6f)
+        assertEquals(0f, playerArtworkDimAlpha(.8f, 0f), 0f)
+        var prev = playerArtworkDimAlpha(0f, .18f)
+        for (i in 1..200) {
+            val d = playerArtworkDimAlpha(i / 200f, .18f)
+            assertTrue(d >= prev - 1e-7f)
+            assertTrue(d - prev <= .001f)
+            prev = d
+        }
+        // p=0.9999 飞行压暗与 p=1 页面静止压暗残差 < 0.0001（视觉完全连续）。
+        assertTrue(abs(playerArtworkDimAlpha(.9999f, .18f) - .18f) < 1e-4f)
+        // 越界进度夹紧在 [0,1]
+        assertEquals(.18f, playerArtworkDimAlpha(1.4f, .18f), 1e-6f)
+        assertEquals(0f, playerArtworkDimAlpha(-.4f, .18f), 0f)
     }
 
     @Test fun u27_artworkHandoffAtExactOneHasZeroGeometryResidual() {

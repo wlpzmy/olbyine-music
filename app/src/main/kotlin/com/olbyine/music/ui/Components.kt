@@ -33,6 +33,8 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.olbyine.music.ui.motion.SilkTuning
+import com.olbyine.music.ui.motion.LocalHeroProgress
+import com.olbyine.music.ui.motion.heroPageSurfaceBypass
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -843,6 +845,7 @@ internal fun Modifier.pageSurface(): Modifier {
     val colors = MaterialTheme.colorScheme
     val transition = LocalPageTransitionActive.current
     val wallpaper = LocalPageWallpaper.current ?: return this.background(colors.background)
+    val inHeroHost = LocalHeroProgress.current != null
     if (SilkTuning.GLASS_DURING_TRANSITION && transition.value) return this.background(colors.background)
     val dark = colors.background.luminance() < .5f
     val style = remember(colors.background, dark) {
@@ -854,7 +857,11 @@ internal fun Modifier.pageSurface(): Modifier {
             fallback = colors.background,
         )
     }
-    return this.glass(wallpaper, style, dynamics = GlassDynamics(bypass = { transition.value }))
+    // R3-FIX9：Hero 歌单页在展开/收回期间也保持真实玻璃壁纸底，与落定后同底，
+    // 不再先铺一整屏近白主题底色、落定再突然换成壁纸。
+    return this.glass(wallpaper, style, dynamics = GlassDynamics(
+        bypass = { heroPageSurfaceBypass(transition.value, inHeroHost) },
+    ))
 }
 
 /** S2：头图模糊降级——转场窗口内跳过 RenderEffect（落定期恢复）。 */

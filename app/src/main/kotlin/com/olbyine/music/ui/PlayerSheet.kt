@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -188,6 +189,8 @@ internal class SharedArtworkState {
     /** R3-FIX6：全屏封面上下缘羽化的归一化位置，由 FullBleedArtwork 写入，飞行封面第一帧即复用。 */
     var featherTop by mutableFloatStateOf(0f)
     var featherBottomStart by mutableFloatStateOf(1f)
+    /** R3-FIX9：全屏封面静止态压暗（暂停 .18 / 播放 0），由 FullBleedArtwork 写入；飞行封面按同一进度乘算。 */
+    var restingDim by mutableFloatStateOf(0f)
 }
 
 private enum class DragAxis { UNDECIDED, SHEET, PAGER, REJECTED }
@@ -554,6 +557,10 @@ internal fun PlayerSheetHost(
                         }
                         .drawWithContent {
                             drawContent()
+                            // R3-FIX9：与页面封面同一份压暗随同一进度 p 渐变；落定换手时两边 alpha 精确相等，
+                            // 不再出现飞行封面亮、页面封面突然暗 18% 的单帧跳变。
+                            val coverDim = playerArtworkDimAlpha(shared.progress(), shared.restingDim)
+                            if (coverDim > 0f) drawRect(Color.Black.copy(alpha = coverDim))
                             // R3-FIX6：羽化从第一帧就有；与 FullBleedArtwork 用同一组归一化 stops，
                             // 末段交接时飞行封面与页面封面边缘形状完全一致。
                             drawRect(

@@ -118,7 +118,8 @@ internal fun PlaylistHeroHost(
         val targetLocal = anchors?.heroHeader
             ?: spec.targetCoverRect?.translate(-ox, -oy)
             ?: fallbackTarget
-        // 只保留“内容丝滑浮现”：整页始终是最终全屏版式，仅做透明度渐变，不再有外层框/裁剪/缩放。
+        // R3-FIX9：整页首帧即不透明、目标页底保持真实玻璃底；页内 chrome/行带可见度下限轻微浮现，
+        // 第一帧就有完整标题/按钮/歌曲行，不会再出现浅色空白页或落定换底。
         CompositionLocalProvider(LocalHeroProgress provides progress, LocalHeroPageRoot provides pageRoot) {
             Box(
                 Modifier.fillMaxSize()
