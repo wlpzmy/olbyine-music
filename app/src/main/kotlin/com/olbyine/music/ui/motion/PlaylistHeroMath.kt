@@ -72,14 +72,22 @@ internal fun smoothstep(x: Float, edge0: Float, edge1: Float): Float =
     smoothstep((x - edge0) / (edge1 - edge0))
 
 /**
- * R3-FIX15：Hero 时间线全端统一（网易云/洛雪完全相同，禁止按宿主分叉）：
- * - 页底在 p/0.14 内铺满（先底色后内容，避免长时间半透明叠影与全屏离屏合成）；
- * - 独立飞行封面按 p/0.86 从源卡矩形飞到页头最终矩形，p>=0.9995 二值交接给页头真实封面；
- * - 页内 chrome / 行标题按同一条 stagger 曲线渐显。
+ * R3-FIX16：Hero 时间线全端统一（网易云/洛雪完全相同，禁止按宿主分叉），背景与内容分层：
+ * - 页底玻璃背景由 PlaylistHeroHost 独立绘制，在 [HERO_PAGE_BACKDROP_ALPHA_SPAN] 内铺满，
+ *   首帧即几乎不透明，源网格/文字不会再透过半透明整页形成重影；
+ * - 页内内容层使用本函数按 [HERO_PAGE_ALPHA_SPAN] 平滑淡入；底下已是不透明同源玻璃底，
+ *   内容只是“在干净页面上渐显”，不会出现双份文字叠影；
+ * - 独立飞行封面按 p/0.86 从源卡矩形飞到页头最终矩形，p>=0.9995 二值交接给页头真实封面。
  */
 internal fun heroPageAlpha(p: Float): Float {
     val q = p.coerceIn(0f, 1f)
     return smoothstep(q / HERO_PAGE_ALPHA_SPAN)
+}
+
+/** R3-FIX16：Hero 页底玻璃背景的快速显现曲线（在 .08 内铺满，首帧即压住源网格）。 */
+internal fun heroPageBackdropAlpha(p: Float): Float {
+    val q = p.coerceIn(0f, 1f)
+    return smoothstep(q / HERO_PAGE_BACKDROP_ALPHA_SPAN)
 }
 
 /**

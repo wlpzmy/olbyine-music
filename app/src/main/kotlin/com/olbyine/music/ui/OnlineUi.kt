@@ -10,7 +10,6 @@ import com.olbyine.music.ui.motion.heroChromeReveal
 import com.olbyine.music.ui.motion.heroCoverReveal
 import com.olbyine.music.ui.motion.heroRowReveal
 import com.olbyine.music.ui.motion.heroSourceCover
-import com.olbyine.music.ui.motion.heroBackdropCoverReveal
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.luminance
@@ -1189,7 +1188,7 @@ internal fun NeteasePlaylistPage(
                         layout(constraints.maxWidth, placeable.height) { placeable.place(-bleedPx, 0) }
                     },
             ) {
-                Box(Modifier.matchParentSize().heroBackdropCoverReveal().fadeOutBottom(.45f).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
+                Box(Modifier.matchParentSize().fadeOutBottom(.45f).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
                     UrlImage(
                         headerCover?.let { "$it?param=500y500" },
                         Modifier.fillMaxSize().background(exposeColor),

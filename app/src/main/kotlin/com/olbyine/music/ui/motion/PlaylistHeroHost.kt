@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.ui.UrlImage
+import com.olbyine.music.ui.heroPageBackdropSurface
 
 private class HeroCoverShape : Shape {
     var rect: Rect = Rect.Zero
@@ -67,18 +68,6 @@ internal val LocalHeroSourceKey = staticCompositionLocalOf<String?> { null }
 internal fun Modifier.heroSourceCover(key: String): Modifier {
     if (key.isEmpty() || LocalHeroSourceKey.current != key) return this
     return this.graphicsLayer { alpha = 0f }
-}
-
-/**
- * R3-FIX15：歌单页顶部背景大图（与页头 112dp 封面同图）在 Hero 转场期间整块不绘制，
- * 仅在飞行封面落定（p>=0.9995）后出现，保证转场全程最多只有一张封面可见。
- */
-@Composable
-internal fun Modifier.heroBackdropCoverReveal(): Modifier {
-    val progress = LocalHeroProgress.current ?: return this
-    return this.graphicsLayer {
-        alpha = heroHeaderCoverAlpha(progress().coerceIn(0f, 1f))
-    }
 }
 
 /** Header chrome (back / multi-select / title / action rows / search) reveal. */
@@ -146,12 +135,22 @@ internal fun PlaylistHeroHost(
         val targetLocal = anchors?.heroHeader
             ?: spec.targetCoverRect?.translate(-ox, -oy)
             ?: fallbackTarget
-        // R3-FIX14：无论网易云还是洛雪，整页/封面/行标题都走同一套 PlaylistHeroHost 时间线；
-        // 页底在 Hero 期间保持真实玻璃底（heroPageSurfaceBypass）。
+        // R3-FIX16：无论网易云还是洛雪，整页/封面/行标题都走同一套 PlaylistHeroHost 时间线；
+        // 页底玻璃背景拆成独立层（在提供 LocalHeroProgress 之前创建，保证不被 pageSurface 抑制），
+        // 背景按 heroPageBackdropAlpha 在 .08 内铺满；内容层再按 heroPageAlpha(.55) 平滑淡入。
+        // 这样首帧源网格就被同源玻璃底压住，不会出现“整页半透明把网格文字叠进来”的重影；
+        // 页底又保持真实玻璃壁纸（不回退 R3-FIX9 白屏修复）。
+        val heroBackdrop = Modifier.fillMaxSize().heroPageBackdropSurface()
         CompositionLocalProvider(
             LocalHeroProgress provides progress,
             LocalHeroPageRoot provides pageRoot,
         ) {
+            Box(
+                heroBackdrop.graphicsLayer {
+                    val p = progress().coerceIn(0f, 1f)
+                    alpha = heroPageBackdropAlpha(p)
+                },
+            )
             Box(
                 Modifier.fillMaxSize()
                     .onGloballyPositioned { pageRoot.attach(it) }

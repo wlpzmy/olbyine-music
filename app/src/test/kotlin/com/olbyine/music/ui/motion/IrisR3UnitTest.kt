@@ -84,7 +84,7 @@ class IrisR3UnitTest {
     }
 
     @Test fun u06_heroMath() {
-        // R3-FIX15：页底在 .14 内铺满（底色先于内容），保证 Hero 很快退出整页半透明离屏合成。
+        // R3-FIX16：页底玻璃背景在 .08 内独立铺满；内容层用 .55 慢曲线在干净底上淡入。
         assertEquals(0f, heroPageAlpha(0f), 1e-6f)
         assertEquals(.5f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN * .5f), 1e-4f)
         assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
@@ -96,6 +96,24 @@ class IrisR3UnitTest {
             assertTrue(a - prevPage <= .12f)
             prevPage = a
         }
+        assertEquals(.08f, HERO_PAGE_BACKDROP_ALPHA_SPAN, 0f)
+        assertEquals(.55f, HERO_PAGE_ALPHA_SPAN, 0f)
+        assertEquals(0f, heroPageBackdropAlpha(0f), 1e-6f)
+        assertEquals(.5f, heroPageBackdropAlpha(HERO_PAGE_BACKDROP_ALPHA_SPAN * .5f), 1e-4f)
+        assertEquals(1f, heroPageBackdropAlpha(HERO_PAGE_BACKDROP_ALPHA_SPAN), 1e-5f)
+        assertEquals(1f, heroPageBackdropAlpha(1f), 1e-6f)
+        var prevBackdrop = heroPageBackdropAlpha(0f)
+        for (i in 1..100) {
+            val a = heroPageBackdropAlpha(i / 100f)
+            assertTrue(a >= prevBackdrop - 1e-6f)
+            assertTrue(a - prevBackdrop <= .25f)
+            prevBackdrop = a
+        }
+        // 首帧（30fps p≈.075）背景几乎不透明而内容仍几乎不可见：不会出现网格与页内文字叠影。
+        assertTrue(heroPageBackdropAlpha(.075f) > .9f)
+        assertTrue(heroPageAlpha(.075f) < .06f)
+        assertTrue(heroPageBackdropAlpha(.08f) > .999f)
+        assertTrue(heroPageAlpha(.08f) < .06f)
 
         assertEquals(0f, heroChromeAlpha(0f), 1e-6f)
         assertEquals(0f, heroChromeAlpha(.06f), 1e-6f)
@@ -480,24 +498,28 @@ class IrisR3UnitTest {
     }
 
     @Test fun u24_playerSurfaceHandoffHasNoWhiteGapFrame() {
-        // R3-FIX11：收起终末不再单帧翻面：底色在 p=0→.46 连续淡出，迷你玻璃表面全程铺满卡片矩形待命；
-        // p=0 底色=0/玻璃=1 与静态迷你条完全一致，p≥.46 由不透明底色覆盖后关闭玻璃层。
+        // R3-FIX16：收起终末/展开起始的玻璃交接仍在 p=0→.08 连续完成，但窗口收紧到 .08：
+        // p=0 底色=0/玻璃=1 与静态迷你条一致；p≥.08 不透明底色覆盖后关闭玻璃层，
+        // 不再出现 R3-FIX15 录屏里 427-428 帧整张大卡片半透明、网格透出的“玻璃块”。
         assertEquals(1f, playerMiniSurfaceAlpha(0f), 0f)
         assertEquals(0f, playerBackdropAlpha(0f), 0f)
-        for (p in listOf(.0001f, .01f, .055f, .23f, .459f)) {
+        for (p in listOf(.0001f, .01f, .03f, .039f, .079f)) {
             assertEquals(1f, playerMiniSurfaceAlpha(p), 0f)
             assertTrue(playerBackdropAlpha(p) in 0f..1f)
             assertTrue(playerBackdropAlpha(p) < 1f)
         }
-        assertEquals(1f, playerBackdropAlpha(.46f), 1e-5f)
+        assertEquals(1f, playerBackdropAlpha(.08f), 1e-5f)
+        assertEquals(1f, playerBackdropAlpha(.1f), 1e-5f)
         assertEquals(1f, playerBackdropAlpha(.5f), 1e-5f)
         assertEquals(1f, playerBackdropAlpha(1f), 1e-5f)
-        assertEquals(0f, playerMiniSurfaceAlpha(.46f), 0f)
-        assertEquals(0f, playerMiniSurfaceAlpha(.5f), 0f)
+        assertEquals(0f, playerMiniSurfaceAlpha(.08f), 0f)
+        assertEquals(0f, playerMiniSurfaceAlpha(.1f), 0f)
         assertEquals(0f, playerMiniSurfaceAlpha(1f), 0f)
         assertEquals(1f, playerMiniSurfaceAlpha(-.2f), 0f)
         assertEquals(1f, playerBackdropAlpha(1.5f), 0f)
         assertEquals(0f, playerBackdropAlpha(-.2f), 0f)
+        // 30fps 展开首帧 p≈.075 时背景 alpha 已接近 1，只有迷你条大小附近的玻璃，不再整卡透明。
+        assertTrue(playerBackdropAlpha(.075f) > .9f)
     }
 
     @Test fun u25_singleArtworkInstanceAcrossExpandDragAndOverdrag() {
@@ -581,8 +603,9 @@ class IrisR3UnitTest {
     }
 
     @Test fun u29_collapseBackdropGlassCrossfadeIsMonotonicAndExact() {
-        // R3-FIX11：收起终末底色按 smoothstep 单调淡出、玻璃表面几何同卡片矩形连续变化，终末与定格零差。
-        assertEquals(.46f, PLAYER_GLASS_HANDOFF_SPAN, 0f)
+        // R3-FIX16：收起终末底色按 smoothstep 单调淡出、玻璃表面几何同卡片矩形连续变化，终末与定格零差；
+        // 交接窗口收紧到 .08，只在迷你条尺寸附近露玻璃，避免大尺寸半透明块。
+        assertEquals(.08f, PLAYER_GLASS_HANDOFF_SPAN, 0f)
         assertEquals(0f, playerBackdropAlpha(0f), 0f)
         assertEquals(0f, playerBackdropAlpha(-.4f), 0f)
         assertEquals(.5f, playerBackdropAlpha(PLAYER_GLASS_HANDOFF_SPAN / 2f), 1e-5f)
@@ -595,7 +618,7 @@ class IrisR3UnitTest {
             prev = a
         }
         // 弹簧尾帧 p≈0 时底色已完全让位，不会在落定后突然换面
-        assertTrue(playerBackdropAlpha(.001f) < 1e-4f)
+        assertTrue(playerBackdropAlpha(.001f) < .001f)
         assertEquals(1f, playerMiniSurfaceAlpha(.001f), 0f)
         assertEquals(1f, playerMiniSurfaceAlpha(0f), 0f)
         // 玻璃层几何始终铺满卡片矩形；p=0 精确等于迷你条最终矩形（与定格同尺寸同位置）
@@ -743,5 +766,23 @@ class IrisR3UnitTest {
         assertEquals(1f, heroHeaderCoverAlpha(0.9995f), 0f)
         assertEquals(0f, heroHandoff(.9f), 0f)
         assertEquals(1f, heroHandoff(.9995f), 0f)
+    }
+
+    @Test fun u35_heroBackdropAndContentAreLayeredWithoutGhost() {
+        // R3-FIX16：Hero 页底玻璃背景由 PlaylistHeroHost 独立层按 heroPageBackdropAlpha 快速铺满，
+        // 内容层按 heroPageAlpha(.55) 慢淡入；背景层先不透明，源网格/文字不会透过半透明整页形成重影。
+        assertTrue(heroPageBackdropAlpha(.075f) > .9f)
+        assertTrue(heroPageAlpha(.075f) < .06f)
+        for (i in 0..1000) {
+            val p = i / 1000f
+            assertTrue(heroPageBackdropAlpha(p) >= heroPageAlpha(p) - 1e-6f)
+            assertTrue(heroPageBackdropAlpha(p) in 0f..1f)
+            assertTrue(heroPageAlpha(p) in 0f..1f)
+        }
+        // 源/页头封面二值单实例不受分层影响。
+        assertEquals(1f, heroFlyingCoverAlpha(0f), 0f)
+        assertEquals(0f, heroHeaderCoverAlpha(0f), 0f)
+        assertEquals(0f, heroFlyingCoverAlpha(1f), 0f)
+        assertEquals(1f, heroHeaderCoverAlpha(1f), 0f)
     }
 }

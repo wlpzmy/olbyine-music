@@ -27,19 +27,20 @@ internal fun playerArtworkRect(progress: Float, mini: Rect, full: Rect): Rect =
     lerpRect(mini, full, progress.coerceIn(0f, 1f))
 
 /**
- * R3-FIX11：收起终末（p=0→.46）整页底色不是单帧消失，而是按同一进度平滑淡出，
- * 逐步露出下方随卡片同矩形变化的迷你液态玻璃表面；p=0 时底色恰为 0、玻璃表面恰为 1，
- * 终末与定格后的静态迷你条逐像素一致。展开过程反向执行同一曲线，避免固定尺寸白底露边。
+ * R3-FIX16：收起终末/展开起始的玻璃交接窗口从 .46 收紧到 .08。
+ * .46 时整张卡片会以大尺寸半透明玻璃停留 2-3 帧，源网格透过玻璃形成明显“透视重影/透明卡片”，
+ * 随后又突然换成不透明深色背景（录屏 427→429）。收紧到 .08 后只在卡片仍接近迷你条大小时交接，
+ * 首帧（30fps p≈.07）底色已 nearly opaque，既保持 p=0 与静态迷你条逐像素一致，也不再出现大玻璃块。
  */
-internal const val PLAYER_GLASS_HANDOFF_SPAN = .46f
+internal const val PLAYER_GLASS_HANDOFF_SPAN = .08f
 
-/** R3-FIX11：整页底色在收起终末段 smoothstep 淡出/展开段淡入；p≥.46 恒为 1（不透明底色）。 */
+/** R3-FIX11/R3-FIX16：整页底色在收起终末段 smoothstep 淡出/展开段快速淡入；p≥.08 恒为 1。 */
 internal fun playerBackdropAlpha(progress: Float): Float =
     smoothstep(progress.coerceIn(0f, 1f) / PLAYER_GLASS_HANDOFF_SPAN)
 
 /**
- * R3-FIX11：迷你玻璃表面在 p<.46 全程待命（几何跟随卡片矩形），由上层底色 alpha 连续显露；
- * p≥.46 时底色已不透明完全盖住它，此处关掉绘制以免空耗玻璃采样。
+ * R3-FIX11/R3-FIX16：迷你玻璃表面在 p<.08 待命（几何跟随卡片矩形），由上层底色 alpha 连续显露；
+ * p≥.08 时底色已不透明完全盖住它，关掉绘制以免空耗玻璃采样。
  */
 internal fun playerMiniSurfaceAlpha(progress: Float): Float =
     if (progress.coerceIn(0f, 1f) < PLAYER_GLASS_HANDOFF_SPAN) 1f else 0f

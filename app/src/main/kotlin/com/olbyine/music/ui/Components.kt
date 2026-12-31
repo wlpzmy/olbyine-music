@@ -844,8 +844,11 @@ internal val LocalPageWallpaper = staticCompositionLocalOf<BackdropSource?> { nu
 internal fun Modifier.pageSurface(): Modifier {
     val colors = MaterialTheme.colorScheme
     val transition = LocalPageTransitionActive.current
-    val wallpaper = LocalPageWallpaper.current ?: return this.background(colors.background)
     val inHeroHost = LocalHeroProgress.current != null
+    // R3-FIX16：Hero 期间页底玻璃改由 PlaylistHeroHost 的独立背景层绘制（可单独快速铺满、不跟整页内容一起半透明）；
+    // 页面根只负责内容层，避免背景与内容同 alpha 造成源网格/文字透出叠影。
+    if (inHeroHost) return this
+    val wallpaper = LocalPageWallpaper.current ?: return this.background(colors.background)
     if (SilkTuning.GLASS_DURING_TRANSITION && transition.value) return this.background(colors.background)
     val dark = colors.background.luminance() < .5f
     val style = remember(colors.background, dark) {
@@ -862,6 +865,27 @@ internal fun Modifier.pageSurface(): Modifier {
     return this.glass(wallpaper, style, dynamics = GlassDynamics(
         bypass = { heroPageSurfaceBypass(transition.value, inHeroHost) },
     ))
+}
+
+/**
+ * R3-FIX16：PlaylistHeroHost 专用的页底玻璃背景层（在 LocalHeroProgress 提供之前调用）。
+ * 与 pageSurface 落定后的玻璃底同源同参数；转场期间不 bypass，保证背景真实且可独立于内容层快速显现。
+ */
+@Composable
+internal fun Modifier.heroPageBackdropSurface(): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val wallpaper = LocalPageWallpaper.current ?: return this.background(colors.background)
+    val dark = colors.background.luminance() < .5f
+    val style = remember(colors.background, dark) {
+        GlassStyle(
+            cornerRadius = 0.dp,
+            blur = 26.dp,
+            tint = colors.background.copy(alpha = if (dark) .50f else .56f),
+            saturation = 1.25f,
+            fallback = colors.background,
+        )
+    }
+    return this.glass(wallpaper, style, dynamics = GlassDynamics(bypass = { false }))
 }
 
 /** S2：头图模糊降级——转场窗口内跳过 RenderEffect（落定期恢复）。 */
