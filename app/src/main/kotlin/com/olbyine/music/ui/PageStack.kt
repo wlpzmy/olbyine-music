@@ -42,7 +42,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.ui.motion.CoverAnchorState
+import com.olbyine.music.ui.motion.HERO_CLIP_EPS
 import com.olbyine.music.ui.motion.LocalCoverAnchors
+import com.olbyine.music.ui.motion.LocalHeroSourceKey
 import com.olbyine.music.ui.motion.PlaylistHeroHost
 import com.olbyine.music.ui.motion.PlaylistHeroSpec
 import com.olbyine.music.ui.motion.PAGE_PARALLAX
@@ -194,12 +196,22 @@ internal fun <T : Any> PageStack(
         fun pivotAbove(index: Int, density: Float): Offset? =
             entries.getOrNull(index + 1)?.let { revealRect(it, density) }?.translate(-position.x, -position.y)?.center
         val baseTransition = remember { derivedStateOf { state.entries.any { it.leaving || it.progress.value < 0.999f } } }
+        // R3-FIX15：Hero 转场期间把正在飞行的 playlistId 下发给源页面卡片，源卡片封面二值隐藏，避免双封面。
+        // derivedStateOf 只在 key 变化（null↔id）时触发重组，不跟随每帧进度重组。
+        val heroSourceKey by remember {
+            derivedStateOf {
+                state.entries.lastOrNull { entry ->
+                    entry.heroSpec != null && (entry.leaving || entry.progress.value < HERO_CLIP_EPS)
+                }?.heroSpec?.playlistId
+            }
+        }
         val baseLayerT = remember { LayerTransform() }
         val baseMaskT = remember { LayerTransform() }
         if (base != null) {
             CompositionLocalProvider(
                 LocalPageTransitionActive provides baseTransition,
                 LocalPageTransitioning provides baseTransition.value,
+                LocalHeroSourceKey provides heroSourceKey,
             ) {
             Box(
                 Modifier.fillMaxSize()
@@ -261,6 +273,7 @@ internal fun <T : Any> PageStack(
                 CompositionLocalProvider(
                     LocalPageTransitionActive provides entryTransition,
                     LocalCoverAnchors provides coverAnchors,
+                    LocalHeroSourceKey provides heroSourceKey,
                 ) {
                 Box(
                     Modifier.fillMaxSize()

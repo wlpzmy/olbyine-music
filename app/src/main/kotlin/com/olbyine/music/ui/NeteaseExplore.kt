@@ -3,6 +3,7 @@
 package com.olbyine.music.ui
 
 import com.olbyine.music.ui.motion.coverOrigin
+import com.olbyine.music.ui.motion.heroSourceCover
 
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -239,6 +240,7 @@ internal fun NeteaseCoverCard(playlist: NeteasePlaylistSummary, onClick: () -> U
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f)
+                .heroSourceCover(playlist.id.toString())
                 .onGloballyPositioned { coverRect = it.boundsInRoot() }
                 .then(Modifier.coverOrigin("card")),
         ) {

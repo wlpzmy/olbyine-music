@@ -84,16 +84,16 @@ class IrisR3UnitTest {
     }
 
     @Test fun u06_heroMath() {
-        // R3-FIX14：网易云与洛雪共用同一条 Hero 时间线：整页渐显、chrome/row 同点 staggered 显现。
+        // R3-FIX15：页底在 .14 内铺满（底色先于内容），保证 Hero 很快退出整页半透明离屏合成。
         assertEquals(0f, heroPageAlpha(0f), 1e-6f)
-        assertTrue(heroPageAlpha(.2f) in .25f.. .35f)
+        assertEquals(.5f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN * .5f), 1e-4f)
         assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
         assertEquals(1f, heroPageAlpha(1f), 1e-6f)
         var prevPage = heroPageAlpha(0f)
         for (i in 1..100) {
             val a = heroPageAlpha(i / 100f)
             assertTrue(a >= prevPage - 1e-6f)
-            assertTrue(a - prevPage <= .04f)
+            assertTrue(a - prevPage <= .12f)
             prevPage = a
         }
 
@@ -130,11 +130,11 @@ class IrisR3UnitTest {
         val netease = sharedPlaylistHeroSpec("ncm:1", origin, origin.coverUrl)
         assertEquals(kuwo.copy(playlistId = "ncm:1"), netease)
         assertEquals(0f, heroPageAlpha(0f), 1e-6f)
-        assertTrue(heroPageAlpha(.2f) in .25f.. .35f)
+        assertEquals(1f, heroPageAlpha(HERO_PAGE_ALPHA_SPAN), 1e-5f)
         assertEquals(1f, heroPageAlpha(.55f), 1e-5f)
         assertEquals(0f, heroChromeAlpha(0f), 1e-6f)
         assertEquals(0f, heroRowAlpha(0f, 0), 1e-6f)
-        // 展开首帧由飞行封面完整接住源卡，页头真实封面 .86..1 才接手。
+        // 展开首帧由飞行封面完整接住源卡，页头真实封面在 p>=0.9995 二值接手。
         assertEquals(1f, heroFlyingCoverAlpha(0f), 1e-6f)
         assertEquals(0f, heroHeaderCoverAlpha(.86f), 1e-6f)
         assertEquals(1f, heroHeaderCoverAlpha(1f), 1e-6f)
@@ -374,8 +374,8 @@ class IrisR3UnitTest {
     }
 
     @Test fun u20_neteaseSkeletonDelayAndCoverKeyAligned() {
-        // R3-FIX3：首屏骨架延迟 420ms 才允许出现；封面统一 500y500 + 256 边缓存键。
-        assertEquals(420L, NETEASE_SKELETON_DELAY_MS)
+        // R3-FIX15：网络歌单首帧即骨架（延迟 0），展开期不再先白屏数百毫秒再整块 pop-in。
+        assertEquals(0L, NETEASE_SKELETON_DELAY_MS)
         PlaylistOriginCache.clear()
         val card = Rect(1f, 2f, 100f, 120f)
         val cover = Rect(5f, 6f, 95f, 106f)
@@ -678,7 +678,7 @@ class IrisR3UnitTest {
             val p = i / 100f
             val a = heroPageAlpha(p)
             assertTrue(a >= prevPage - 1e-6f)
-            assertTrue(a - prevPage <= .06f)
+            assertTrue(a - prevPage <= .12f)
             prevPage = a
         }
     }
@@ -721,4 +721,27 @@ class IrisR3UnitTest {
         assertEquals(0, IdleCpuBudget.activeTicksInWindow(window, IdleCpuBudget.AMBIENT_FRAME_MS, active = false))
     }
 
+
+    @Test fun u34_heroCoverSingleInstanceBinaryHandoff() {
+        // R3-FIX15：Hero 转场全程只允许一个封面实例：飞行封面与页头真实封面严格二值 0/1，任何 p 不得同时可见；
+        // 0.9995 时飞行封面恰好停在页头最终矩形（travel 已在 .86 锁满）后整块换手。
+        var prevFly = heroFlyingCoverAlpha(0f)
+        for (i in 0..10000) {
+            val p = i / 10000f
+            val fly = heroFlyingCoverAlpha(p)
+            val head = heroHeaderCoverAlpha(p)
+            assertTrue(fly == 0f || fly == 1f)
+            assertTrue(head == 0f || head == 1f)
+            assertTrue(fly + head == 1f)
+            assertTrue(!(fly > 0f && head > 0f))
+            assertTrue(fly <= prevFly + 1e-6f)
+            prevFly = fly
+        }
+        assertEquals(1f, heroFlyingCoverAlpha(0.9994f), 0f)
+        assertEquals(0f, heroHeaderCoverAlpha(0.9994f), 0f)
+        assertEquals(0f, heroFlyingCoverAlpha(0.9995f), 0f)
+        assertEquals(1f, heroHeaderCoverAlpha(0.9995f), 0f)
+        assertEquals(0f, heroHandoff(.9f), 0f)
+        assertEquals(1f, heroHandoff(.9995f), 0f)
+    }
 }

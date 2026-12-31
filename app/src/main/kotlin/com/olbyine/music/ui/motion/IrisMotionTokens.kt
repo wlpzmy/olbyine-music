@@ -74,8 +74,8 @@ internal const val HERO_ROW_START = 0.14f
 internal const val HERO_ROW_STAGGER = 0.015f
 internal const val HERO_ROW_SPAN = 0.32f
 internal const val HERO_ROW_RISE_DP = 12f
-/** R3-FIX4：整页浮现透明度跨度（R3-FIX9 起整页首帧即不透明，保留常量兼容旧考卷）。 */
-internal const val HERO_PAGE_ALPHA_SPAN = 0.55f
+/** R3-FIX15：页底显现跨度收紧到 .14，与行 stagger 起点对齐：底色先铺满，再出内容，避免整页长时间半透明叠影。 */
+internal const val HERO_PAGE_ALPHA_SPAN = 0.14f
 /** R3-FIX9：Hero 展开第一帧的页内元素可见度下限，首帧就有标题/按钮/行内容，不出现白屏空白页。 */
 internal const val HERO_FIRST_FRAME_ALPHA = 0.88f
 internal const val HERO_CLIP_EPS = 0.9995f

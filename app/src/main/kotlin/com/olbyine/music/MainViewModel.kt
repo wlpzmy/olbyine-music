@@ -2715,29 +2715,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openKuwoBoard(id: String) {
-        _kuwo.value = _kuwo.value.copy(loadingCollection = true, message = null)
+        // R3-FIX15：点击即用本地榜单摘要铺页头并立刻启动 Hero，不等网络返回才推页；
+        // 网络回来只替换曲目列表，展开动画不再因等待网络而整段卡住/内容 pop-in。
+        val key = "kw:BOARD:$id"
+        val board = _kuwo.value.boards.firstOrNull { it.id == id }
+            ?: com.olbyine.music.data.KuwoClient.BOARDS.firstOrNull { it.id == id }
+        val seed = com.olbyine.music.data.KuwoCollection(
+            title = board?.name.orEmpty(),
+            coverUrl = board?.coverUrl,
+            songs = emptyList(),
+            description = board?.info.orEmpty(),
+        )
+        _kuwo.value = _kuwo.value.copy(collection = seed, collectionId = key, loadingCollection = true, message = null)
         kuwoJob?.cancel()
         kuwoJob = viewModelScope.launch {
             try {
                 val collection = app.kuwo.board(id)
-                _kuwo.value = _kuwo.value.copy(collection = collection, collectionId = "kw:BOARD:$id", loadingCollection = false)
+                if (_kuwo.value.collectionId != key) return@launch
+                _kuwo.value = _kuwo.value.copy(collection = collection, loadingCollection = false)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                _kuwo.value = _kuwo.value.copy(loadingCollection = false, message = error.message ?: "读取榜单失败")
+                if (_kuwo.value.collectionId != key) return@launch
+                _kuwo.value = _kuwo.value.copy(collection = null, collectionId = "", loadingCollection = false, message = error.message ?: "读取榜单失败")
             }
         }
     }
 
     fun openKuwoPlaylist(id: Long) {
-        _kuwo.value = _kuwo.value.copy(loadingCollection = true, message = null)
+        // R3-FIX15：先用推荐/搜索里的歌单摘要做首屏占位（标题+封面+空行）并立即把 collectionId 写入状态，
+        // KuwoUi 的 LaunchedEffect 立刻 pushFromHero；网络返回后只替换曲目与描述，不再阻塞转场启动。
+        val key = "kw:PLAYLIST:$id"
+        val state = _kuwo.value
+        val rec = state.recommend.firstOrNull { it.id == id }
+        val search = state.playlists.firstOrNull { it.id == id }
+        val lx = state.searchPlaylists.firstOrNull {
+            it.platform == com.olbyine.music.data.LxPlatformSearch.KW && it.id == id.toString()
+        }
+        val seed = when {
+            rec != null -> com.olbyine.music.data.KuwoCollection(
+                title = rec.name,
+                coverUrl = rec.coverUrl,
+                songs = emptyList(),
+                description = rec.description.ifBlank { rec.tags },
+            )
+            search != null -> com.olbyine.music.data.KuwoCollection(
+                title = search.name,
+                coverUrl = search.coverUrl,
+                songs = emptyList(),
+                description = search.description.ifBlank { search.tags },
+            )
+            lx != null -> com.olbyine.music.data.KuwoCollection(
+                title = lx.name,
+                coverUrl = lx.coverUrl,
+                songs = emptyList(),
+                description = lx.description,
+            )
+            else -> com.olbyine.music.data.KuwoCollection(
+                title = "",
+                coverUrl = null,
+                songs = emptyList(),
+                description = "",
+            )
+        }
+        _kuwo.value = state.copy(collection = seed, collectionId = key, loadingCollection = true, message = null)
         kuwoJob?.cancel()
         kuwoJob = viewModelScope.launch {
             try {
                 val collection = app.kuwo.playlist(id)
-                _kuwo.value = _kuwo.value.copy(collection = collection, collectionId = "kw:PLAYLIST:$id", loadingCollection = false)
+                if (_kuwo.value.collectionId != key) return@launch
+                _kuwo.value = _kuwo.value.copy(collection = collection, loadingCollection = false)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                _kuwo.value = _kuwo.value.copy(loadingCollection = false, message = error.message ?: "读取歌单失败")
+                if (_kuwo.value.collectionId != key) return@launch
+                _kuwo.value = _kuwo.value.copy(collection = null, collectionId = "", loadingCollection = false, message = error.message ?: "读取歌单失败")
             }
         }
     }
@@ -2795,11 +2845,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 打开洛雪搜索结果里的歌手 / 专辑 / 歌单，拉取该平台的曲目列表。 */
     fun openLxSearchCollection(platform: String, type: String, id: String, name: String, artist: String = "", cover: String? = null) {
         val search = com.olbyine.music.data.LxPlatformSearch
-        _kuwo.update { it.copy(loadingCollection = true, message = null) }
+        val key = "lxsearch:$platform:$type:$id"
+        val seedDescription = search.platformLabel(platform) + " · " + search.typeLabel(type)
+        // R3-FIX15：搜索歌单/歌手/专辑同样先铺页头立即展开，网络曲目回来后再替换，不阻塞 Hero 启动。
+        _kuwo.update {
+            it.copy(
+                loadingCollection = true,
+                message = null,
+                collection = com.olbyine.music.data.KuwoCollection(
+                    title = name,
+                    coverUrl = cover,
+                    songs = emptyList(),
+                    description = seedDescription,
+                ),
+                collectionId = key,
+            )
+        }
         kuwoJob?.cancel()
         kuwoJob = viewModelScope.launch {
             try {
                 val songs = search.collectionSongs(app, platform, type, id, name, artist)
+                if (_kuwo.value.collectionId != key) return@launch
                 _kuwo.update {
                     it.copy(
                         loadingCollection = false,
@@ -2807,15 +2873,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             title = name,
                             coverUrl = cover,
                             songs = songs,
-                            description = search.platformLabel(platform) + " · " + search.typeLabel(type),
+                            description = seedDescription,
                         ),
-                        collectionId = "lxsearch:$platform:$type:$id",
                     )
                 }
                 if (songs.isEmpty()) _kuwo.update { it.copy(message = "没有读取到相关曲目") }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                _kuwo.update { it.copy(loadingCollection = false, message = error.message ?: "读取曲目失败") }
+                if (_kuwo.value.collectionId != key) return@launch
+                _kuwo.update { it.copy(collection = null, collectionId = "", loadingCollection = false, message = error.message ?: "读取曲目失败") }
             }
         }
     }

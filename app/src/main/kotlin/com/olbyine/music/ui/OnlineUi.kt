@@ -9,6 +9,8 @@ import com.olbyine.music.ui.motion.pageCoverAnchor
 import com.olbyine.music.ui.motion.heroChromeReveal
 import com.olbyine.music.ui.motion.heroCoverReveal
 import com.olbyine.music.ui.motion.heroRowReveal
+import com.olbyine.music.ui.motion.heroSourceCover
+import com.olbyine.music.ui.motion.heroBackdropCoverReveal
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.luminance
@@ -153,8 +155,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val NeteaseRed = Color(0xFFE5303C)
-/** R3-FIX3：歌单页首屏骨架延迟出现，快速加载时完全不出骨架，避免开卡骨架闪。 */
-internal const val NETEASE_SKELETON_DELAY_MS = 420L
+/** R3-FIX15：网络歌单展开时首帧即骨架，消除 420ms 空白页后内容整块 pop-in 的跳变。 */
+internal const val NETEASE_SKELETON_DELAY_MS = 0L
 
 @Composable
 internal fun NeteaseScreen(
@@ -980,7 +982,7 @@ private fun PlaylistTile(playlist: NeteasePlaylistSummary, onClick: () -> Unit, 
     ) {
         UrlImage(
             playlist.coverUrl?.let { "$it?param=400y400" },
-            Modifier.fillMaxWidth().aspectRatio(1f).onGloballyPositioned { coverRect = it.boundsInRoot() }.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            Modifier.heroSourceCover(playlist.id.toString()).fillMaxWidth().aspectRatio(1f).onGloballyPositioned { coverRect = it.boundsInRoot() }.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),
         )
         Text(playlist.name, Modifier.padding(start = 2.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
@@ -1187,7 +1189,7 @@ internal fun NeteasePlaylistPage(
                         layout(constraints.maxWidth, placeable.height) { placeable.place(-bleedPx, 0) }
                     },
             ) {
-                Box(Modifier.matchParentSize().fadeOutBottom(.45f).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
+                Box(Modifier.matchParentSize().heroBackdropCoverReveal().fadeOutBottom(.45f).layoutAnchor("playlist.cover").pageCoverAnchor("playlist.cover")) {
                     UrlImage(
                         headerCover?.let { "$it?param=500y500" },
                         Modifier.fillMaxSize().background(exposeColor),

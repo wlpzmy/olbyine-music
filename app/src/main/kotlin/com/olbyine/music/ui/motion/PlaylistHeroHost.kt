@@ -56,6 +56,31 @@ private class HeroCoverShape : Shape {
 /** Hero progress for the full-screen page; null outside a hero host (standalone pages). */
 internal val LocalHeroProgress = staticCompositionLocalOf<(() -> Float)?> { null }
 
+/**
+ * R3-FIX15：当前 Hero 转场正在飞行的 playlistId（由 PageStack 根据活动 entry 派生，只在进出转场时变化一次）。
+ * 源列表里匹配这个 id 的卡片封面在转场期间不绘制，避免“源卡原封面 + 飞行封面”同帧双封面。
+ */
+internal val LocalHeroSourceKey = staticCompositionLocalOf<String?> { null }
+
+/** 源卡片封面二值隐藏：只在整个 Hero 转场期间（p<0.9995 或收起未落定）隐藏匹配 id 的那一张封面。 */
+@Composable
+internal fun Modifier.heroSourceCover(key: String): Modifier {
+    if (key.isEmpty() || LocalHeroSourceKey.current != key) return this
+    return this.graphicsLayer { alpha = 0f }
+}
+
+/**
+ * R3-FIX15：歌单页顶部背景大图（与页头 112dp 封面同图）在 Hero 转场期间整块不绘制，
+ * 仅在飞行封面落定（p>=0.9995）后出现，保证转场全程最多只有一张封面可见。
+ */
+@Composable
+internal fun Modifier.heroBackdropCoverReveal(): Modifier {
+    val progress = LocalHeroProgress.current ?: return this
+    return this.graphicsLayer {
+        alpha = heroHeaderCoverAlpha(progress().coerceIn(0f, 1f))
+    }
+}
+
 /** Header chrome (back / multi-select / title / action rows / search) reveal. */
 @Composable
 internal fun Modifier.heroChromeReveal(riseDp: Float = 6f): Modifier {

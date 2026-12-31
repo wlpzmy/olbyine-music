@@ -94,6 +94,7 @@ import com.olbyine.music.ui.motion.PlaylistOriginCache
 import com.olbyine.music.ui.motion.heroChromeReveal
 import com.olbyine.music.ui.motion.heroCoverReveal
 import com.olbyine.music.ui.motion.heroRowReveal
+import com.olbyine.music.ui.motion.heroSourceCover
 import com.olbyine.music.ui.motion.pageCoverAnchor
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -650,7 +651,7 @@ private fun LxPlaylistTile(playlist: LxPlaylist, onClick: () -> Unit, onLongClic
     ) {
         UrlImage(
             coverUrl,
-            Modifier.fillMaxWidth().aspectRatio(1f)
+            Modifier.heroSourceCover("lx:${playlist.id}").fillMaxWidth().aspectRatio(1f)
                 .onGloballyPositioned { coverRect = it.boundsInRoot() }
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -769,7 +770,7 @@ private fun KuwoChartsTab(
                     ) {
                         UrlImage(
                             board.coverUrl,
-                            Modifier.fillMaxWidth().aspectRatio(1f)
+                            Modifier.heroSourceCover("kw:BOARD:${board.id}").fillMaxWidth().aspectRatio(1f)
                                 .onGloballyPositioned { coverRect = it.boundsInRoot() }
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -1037,6 +1038,7 @@ private fun LxSearchResultRow(
 ) {
     var cardRect by remember { mutableStateOf(Rect.Zero) }
     var coverRect by remember { mutableStateOf(Rect.Zero) }
+    val sourceCoverMod = if (originKey != null) Modifier.heroSourceCover(originKey) else Modifier
     Row(
         Modifier.fillMaxWidth()
             .padding(vertical = 1.dp)
@@ -1051,7 +1053,7 @@ private fun LxSearchResultRow(
     ) {
         UrlImage(
             coverUrl,
-            Modifier.size(56.dp)
+            Modifier.size(56.dp).then(sourceCoverMod)
                 .onGloballyPositioned { if (originKey != null) coverRect = it.boundsInRoot() }
                 .clip(RoundedCornerShape(if (round) 28.dp else 10.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -1229,7 +1231,7 @@ private fun RecommendCard(
     ) {
         UrlImage(
             playlist.coverUrl,
-            Modifier.fillMaxWidth().aspectRatio(1f)
+            Modifier.heroSourceCover("kw:PLAYLIST:${playlist.id}").fillMaxWidth().aspectRatio(1f)
                 .onGloballyPositioned { coverRect = it.boundsInRoot() }
                 .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),

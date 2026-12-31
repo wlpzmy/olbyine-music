@@ -2211,28 +2211,39 @@ private fun FullCoverPlayerBody(
         // 深浅色模式都用同一套：封面底边取色压成的深色底（保留封面的色相，不是纯黑），白色文字
         val sampledBase = sampled?.let { Color(fullCoverBaseColor(it)) } ?: Color(0xFF1A1820)
         val base by animateColorAsState(sampledBase, tween(OlbyineTokens.Motion.routeMs + 200), label = "full-cover-base")
-        BoxWithConstraints(Modifier.fillMaxSize().background(base)) {
+        // R3-FIX15：底色动画只在绘制阶段读取，避免在线封面取色晚到后 500ms 颜色动画每帧重组整棵播放页。
+        BoxWithConstraints(Modifier.fillMaxSize().drawBehind { drawRect(base) }) {
             // 页面背景：同一张封面放大、重度模糊后压暗（像网易云那样），封面边缘渐隐后直接融进它，
-            // 没有纯色色块和硬边；Android 12 以下不支持模糊，只用纯色底
+            // 没有纯色色块和硬边；Android 12 以下不支持模糊，只用纯色底。
+            // R3-FIX15：这张背景大图也是“封面”。转场/拖拽期间（!artworkOnPage）整块跳过绘制，
+            // 只保留纯色底，让飞行封面成为唯一可见封面；落定 p=1 后与页面清晰封面同一帧接管。
             if (android.os.Build.VERSION.SDK_INT >= 31) {
-                TrackArtwork(
-                    track,
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { scaleX = 1.35f; scaleY = 1.35f }
-                        .blur(80.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle),
-                    corner = 0.dp,
-                    decodeEdge = LARGE_COVER_EDGE,
-                )
                 Box(
-                    Modifier.fillMaxSize().background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            0f to base.copy(alpha = .50f),
-                            .55f to base.copy(alpha = .62f),
-                            1f to base.copy(alpha = .78f),
-                        ),
-                    ),
-                )
+                    Modifier.fillMaxSize().drawWithContent {
+                        if (shared.artworkOnPage()) drawContent()
+                    },
+                ) {
+                    TrackArtwork(
+                        track,
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { scaleX = 1.35f; scaleY = 1.35f }
+                            .blur(80.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle),
+                        corner = 0.dp,
+                        decodeEdge = LARGE_COVER_EDGE,
+                    )
+                    Box(
+                        Modifier.fillMaxSize().drawBehind {
+                            drawRect(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    0f to base.copy(alpha = .50f),
+                                    .55f to base.copy(alpha = .62f),
+                                    1f to base.copy(alpha = .78f),
+                                ),
+                            )
+                        },
+                    )
+                }
             }
             // 静态封面：铺满上方约 60%（比例不够时向两侧裁切），底部渐变成从封面底边取色的纯色底
             // 动态封面：按视频比例铺满屏幕宽度、从屏幕最顶上（状态栏后面）开始，不缩小也不裁两边；

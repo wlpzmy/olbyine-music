@@ -72,9 +72,9 @@ internal fun smoothstep(x: Float, edge0: Float, edge1: Float): Float =
     smoothstep((x - edge0) / (edge1 - edge0))
 
 /**
- * R3-FIX14：Hero 时间线全端统一（网易云/洛雪完全相同，禁止按宿主分叉）：
- * - 整页 alpha 随 p 在 0..0.55 平滑浮现/淡出；
- * - 独立飞行封面按 p/0.86 从源卡矩形飞到页头最终矩形，p .86..1 与页头真实封面同点交接；
+ * R3-FIX15：Hero 时间线全端统一（网易云/洛雪完全相同，禁止按宿主分叉）：
+ * - 页底在 p/0.14 内铺满（先底色后内容，避免长时间半透明叠影与全屏离屏合成）；
+ * - 独立飞行封面按 p/0.86 从源卡矩形飞到页头最终矩形，p>=0.9995 二值交接给页头真实封面；
  * - 页内 chrome / 行标题按同一条 stagger 曲线渐显。
  */
 internal fun heroPageAlpha(p: Float): Float {
@@ -97,10 +97,13 @@ internal fun heroCoverCornerPx(p: Float, density: Float): Float {
 
 internal fun heroCoverAlpha(p: Float): Float = 1f - heroHandoff(p)
 
-/** R3-FIX14：页头真实封面 alpha；网易云/洛雪都在 p .86..1 与飞行封面同点交接。 */
+/**
+ * R3-FIX15：页头真实封面与飞行封面必须二值单实例交接（与播放卡片 artworkOnPage 同一思路）：
+ * 飞行封面一路画到 p=0.9995，随后整块消失并由页头真实封面接管，禁止 .86..1 互补 alpha 交叉淡入导致同帧两张封面叠加。
+ */
 internal fun heroHeaderCoverAlpha(p: Float): Float = heroHandoff(p)
 
-/** 独立飞行封面 overlay alpha：与页头真实封面在 p .86..1 同点渐变交接。 */
+/** 独立飞行封面 overlay alpha：与页头真实封面严格互补的 0/1 二值交接，绝不同帧可见。 */
 internal fun heroFlyingCoverAlpha(p: Float): Float = heroCoverAlpha(p)
 
 internal fun heroChromeAlpha(p: Float): Float =
@@ -117,7 +120,7 @@ internal fun heroRowTranslationY(p: Float, index: Int, density: Float): Float =
     (1f - heroRowAlpha(p, index)) * HERO_ROW_RISE_DP * density
 
 internal fun heroHandoff(p: Float): Float =
-    smoothstep((p.coerceIn(0f, 1f) - SHEET_HANDOFF_START) / SHEET_HANDOFF_SPAN)
+    if (p.coerceIn(0f, 1f) >= HERO_CLIP_EPS) 1f else 0f
 
 internal fun heroNeedsClip(p: Float): Boolean = p < HERO_CLIP_EPS
 

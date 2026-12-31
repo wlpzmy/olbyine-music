@@ -70,11 +70,11 @@ def static_checks():
     phm = c.get("PlaylistHeroMath.kt", ""); ch = c.get("CoverHandoff.kt", ""); vm = c.get("MainViewModel.kt", ""); nx = c.get("NeteaseExplore.kt", "")
     add("F-08", "panelShapeBg" not in host and "panelShapeContent" not in host and "heroPanelRect" not in host
         and "scaleX = s" not in host and "heroScaledCoverRect" not in host and "clip = false" not in host
-        and "fun heroPageAlpha(" in phm and "HERO_PAGE_ALPHA_SPAN = 0.55f" in toks
+        and "fun heroPageAlpha(" in phm and "HERO_PAGE_ALPHA_SPAN = 0.14f" in toks
         and "alpha = heroPageAlpha(p)" in host and "lerpRect(coverOrigin, targetLocal, travel)" in host
         and "anchors?.heroHeader" in host and "recordHeroLocal" in ch,
-        "R3-FIX4：取消外层整页框/裁剪/缩放（无 panelShape/heroPanelRect/scaleX=s）；整页只做 heroPageAlpha 浮现，飞行封面直达页头锚点")
-    add("F-09", "NETEASE_SKELETON_DELAY_MS = 420L" in online and "delay(NETEASE_SKELETON_DELAY_MS)" in online
+        "R3-FIX15：取消外层整页框/裁剪/缩放；页底显现跨度收紧到 .14（先底色后内容，缩短全屏 alpha 离屏合成窗口），飞行封面直达页头锚点")
+    add("F-09", "NETEASE_SKELETON_DELAY_MS = 0L" in online and "delay(NETEASE_SKELETON_DELAY_MS)" in online
         and "animateFloatAsState" in online and "skeletonRows(10, compact = true)" not in online
         and "?param=200y200" not in online and "headerCover?.let { \"$it?param=500y500\" }" in online
         and "skeletonRows(10, compact = true)" not in online
@@ -82,7 +82,7 @@ def static_checks():
         and "PlaylistOriginCache.record(playlist.id.toString(), cardRect, coverRect, playlist.coverUrl)" in nx
         and "prefetchUrlImage(heroUrl, 256)" in online and "prefetchUrlImage(heroUrl, 256)" in nx
         and "prefetchUrlImage(url, 256)" in vm,
-        "R3-FIX3：歌单骨架延迟 420ms 淡入；封面统一 500y500/256 缓存键并记录/预取网易云卡片起点")
+        "R3-FIX15：网络歌单展开首帧即骨架（延迟 0），不再先空白 420ms 再整块 pop-in；封面统一 500y500/256 缓存键并记录/预取网易云卡片起点")
     add("F-10", "fun playerMiniChromeAlpha(" in pt and "alpha = playerMiniChromeAlpha(pv)" not in ps
         and "alpha = playerMiniChromeAlpha(p)" in ps
         and "alpha = playerBackdropAlpha(sheet.value)" in ps
@@ -127,9 +127,10 @@ def static_checks():
         and "shared.artworkOnPage = { playerArtworkOnPage(sheet.value, sheet.dragging) }" in ps
         and "alpha = (playerFlightArtworkAlpha(raw, sheet.dragging) * (1f - abs(pager.value) * 2f)).coerceIn(0f, 1f)" in ps
         and "if (!shared.artworkOnPage()) return@drawWithContent" in np
+        and "if (shared.artworkOnPage()) drawContent()" in np
         and "alpha = if (shared.artworkOnPage()) 1f else 0f" in np
         and "shared.artworkHandoff()" not in np and "playerArtworkHandoff(" not in ps,
-        "R3-FIX7：封面单实例硬交接：转场/拖拽只绘制飞行封面，页面封面整块不绘制；落定后只绘制页面封面，飞行 alpha=0，禁止双封面叠加")
+        "R3-FIX7/R3-FIX15：封面单实例硬交接：转场/拖拽只绘制飞行封面，页面清晰封面与页面背景模糊大图都整块不绘制；落定后只绘制页面封面，飞行 alpha=0，禁止双封面叠加")
     add("F-17", "fun stablePlayerTopInsetPx(" in pt and "fun stablePlayerBottomInsetPx(" in pt
         and "WindowInsets.statusBarsIgnoringVisibility.getTop(safeDensity)" in np
         and "WindowInsets.displayCutout.getTop(safeDensity)" in np
@@ -155,7 +156,7 @@ def static_checks():
         and "shared.restingDim = dim" in np and "fullCoverRestingDim(playing)" in np
         and "if (coverDim > 0f) drawRect(Color.Black.copy(alpha = coverDim))" in ps
         and "opaqueFirstFrame" not in phm and "integratedCover" not in phm,
-        "R3-FIX9/R3-FIX10/R3-FIX14：Hero 页底保持真实玻璃底（不回退白屏修复）；整页曲线全端统一为 heroPageAlpha(p)=smoothstep(p/.55)，删除按宿主分叉的 opaqueFirstFrame/integratedCover；播放封面压暗仍按同一进度 p 渐变无突暗")
+        "R3-FIX9/R3-FIX10/R3-FIX14/R3-FIX15：Hero 页底保持真实玻璃底（不回退白屏修复）；整页曲线全端统一为 heroPageAlpha(p)=smoothstep(p/.14)（先底色后内容）；删除按宿主分叉的 opaqueFirstFrame/integratedCover；播放封面压暗仍按同一进度 p 渐变无突暗")
     # R3-FIX10：飞行封面保持在页内容之上，但全屏播放页顶栏下载胶囊在转场期由飞行封面之后的上层槽位按同一
     # 播放页本地占位与同一平移/alpha 链复绘；页面内原胶囊转场期 alpha=0 占位，落定 p=1 原位接管。
     art_at = ps.find("if (artwork != null && full != null")
@@ -203,8 +204,16 @@ def static_checks():
         and "alpha = heroRowAlpha(p, index)" in host
         and "internal fun heroHeaderCoverAlpha(p: Float): Float = heroHandoff(p)" in phm
         and "internal fun heroFlyingCoverAlpha(p: Float): Float = heroCoverAlpha(p)" in phm
+        and "if (p.coerceIn(0f, 1f) >= HERO_CLIP_EPS) 1f else 0f" in phm
+        and "LocalHeroSourceKey" in host and "heroSourceCover(key: String)" in host and "heroBackdropCoverReveal" in host
+        and 'heroSourceCover("lx:${playlist.id}")' in kuwo and 'heroSourceCover("kw:PLAYLIST:${playlist.id}")' in kuwo
+        and 'heroSourceCover("kw:BOARD:${board.id}")' in kuwo and "heroSourceCover(originKey)" in kuwo
+        and "heroSourceCover(playlist.id.toString())" in online and "heroBackdropCoverReveal()" in online
+        and "heroSourceCover(playlist.id.toString())" in nx
+        and "LocalHeroSourceKey provides heroSourceKey" in stack
+        and "entry.heroSpec != null && (entry.leaving || entry.progress.value < HERO_CLIP_EPS)" in stack
         and "PlaylistHeroHost(entry.heroSpec, { entry.progress.value }) { pageSlot() }" in stack,
-        "R3-FIX14：洛雪彻底复用网易云同一套 Hero 转场——两端都只调用 sharedPlaylistHeroSpec，删除 opaqueFirstFrame/integratedCover 与对应 CompositionLocal；同一条整页 alpha + 飞行封面 p/.86 + 页头 .86..1 交接 + chrome/row stagger 时间线")
+        "R3-FIX14/R3-FIX15：洛雪与网易云同一 Hero 时间线；飞行封面/页头封面二值单实例交接（p>=.9995 换手），源卡片封面与详情页背景大图转场期整块隐藏，全程最多一张封面")
     # R3-FIX13：首页空闲调度降耗——跑马灯/迷你歌词/均衡器不再按 185Hz 逐帧跑，播放中封顶 30fps，暂停归零；后台富化每轮限量。
     budget = c.get("IdleCpuBudget.kt", "")
     comp = c.get("Components.kt", "")
@@ -240,6 +249,22 @@ def static_checks():
         and "val now = if (animatedByClock) clock.value else 0f" in ldr
         and "if (!static) LaunchedEffect(key, paused, ambient, enabled)" in ldr,
         "R3-FIX14：主题背景时钟（画布层/动漫粒子/时钟/唱片/进度）在主界面环境模式统一 30fps 固定间隔且按 RESUMED 门控，静态层不读 clock、纯静态主题 0 时钟；锁屏/播放页保持原逐帧")
+    # R3-FIX15：单封面二值交接 + 源卡/背景封面隐藏 + 洛雪乐观开页。
+    add("F-25", 'val key = "kw:PLAYLIST:$id"' in vm and "collection = seed, collectionId = key" in vm
+        and "if (_kuwo.value.collectionId != key) return@launch" in vm
+        and 'val key = "kw:BOARD:$id"' in vm
+        and 'val key = "lxsearch:$platform:$type:$id"' in vm and "collectionId = key," in vm
+        and "val collection = app.kuwo.playlist(id)\n                _kuwo.value = _kuwo.value.copy(collection = collection, collectionId =" not in vm
+        and "if (!com.olbyine.music.ui.motion.SilkTuning.PREFETCH_ON_PRESS)" in vm,
+        "R3-FIX15：洛雪在线歌单/榜单/搜索集合点击即用本地摘要铺页头并立即写 collectionId 启动 Hero，网络返回只替换曲目（带 collectionId 防回写竞态），不再等网络阻塞转场")
+    add("F-26", "heroSourceCover(key: String)" in host and "alpha = 0f" in host
+        and "heroBackdropCoverReveal" in host and "alpha = heroHeaderCoverAlpha(progress().coerceIn(0f, 1f))" in host
+        and "if (shared.artworkOnPage()) drawContent()" in np
+        and "TrackArtwork(" in np and ".blur(80.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)" in np
+        and "Modifier.fillMaxSize().drawBehind { drawRect(base) }" in np
+        and "Modifier.fillMaxSize().background(base)" not in np
+        and "compositingStrategy = CompositingStrategy.Offscreen" in ps,
+        "R3-FIX15：播放页背景同封面模糊大图在 artworkOnPage=false 期间整块跳过绘制，底色取色动画只在绘制阶段读取（不重组整页）；Hero 源卡/页头背景封面与页头真实封面均按同一二值规则隐藏，双封面根因全部封死")
     return checks
 
 def unit_results(results_dir):
